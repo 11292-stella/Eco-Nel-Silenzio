@@ -22,7 +22,11 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Trasforma una frase in un file mp3 con la voce di Riccardo.
@@ -30,6 +34,8 @@ import java.util.concurrent.TimeUnit;
  *   2. ffmpeg → abbassa la tonalita' e converte in .mp3 (programma esterno)
  * Gli mp3 restano salvati: la stessa frase non viene generata due volte (cache su disco).
  * La data di ogni mp3 = l'ultima volta che e' stato usato: la pulizia cancella quelli non ascoltati da tempo.
+ * Se la stessa frase e' GIA' in preparazione (es. RabbitMQ e il lettore insieme), chi arriva dopo
+ * aspetta quella invece di generarla di nuovo ("single-flight").
  */
 @Slf4j
 @Service
@@ -38,8 +44,15 @@ public class SintesiService {
     // Oltre questo tempo Piper o ffmpeg si considerano bloccati
     private static final long TIMEOUT_SECONDI = 60;
 
+    // Chi aspetta una frase gia' in preparazione: al massimo Piper + ffmpeg
+    private static final long ATTESA_MASSIMA_SECONDI = TIMEOUT_SECONDI * 2;
+
     private final VoceProperties props;
     private final RestClient piperClient;
+
+    // Le frasi in preparazione ADESSO: nome dell'mp3 → la "promessa" del risultato.
+    // ConcurrentHashMap: ci lavorano insieme i thread delle richieste HTTP e quello di RabbitMQ
+    private final Map<String, CompletableFuture<Path>> inPreparazione = new ConcurrentHashMap<>();
 
     public SintesiService(VoceProperties props) {
         this.props = props;
@@ -55,18 +68,67 @@ public class SintesiService {
     }
 
     /**
-     * Restituisce il percorso dell'mp3 della frase: lo genera solo se non esiste gia'.
+     * Restituisce il percorso dell'mp3 della frase: lo genera solo se non esiste gia'
+     * e se nessun altro lo sta gia' generando.
      */
     public Path sintetizza(String testo) {
+        Path cartella = Path.of(props.audio().cartella());
+        String nome = nomeFile(testo) + ".mp3";
+        Path mp3 = cartella.resolve(nome);
+
+        // 1. gia' pronto: cache
+        if (Files.exists(mp3)) {
+            log.debug("Audio gia' pronto: {}", nome);
+            segnaComeUsato(mp3);                          // "appena ascoltato": la pulizia lo lascia stare
+            return mp3;
+        }
+
+        // 2. qualcuno lo sta gia' preparando? putIfAbsent e' atomico: uno solo "vince"
+        CompletableFuture<Path> mia = new CompletableFuture<>();
+        CompletableFuture<Path> giaInCorso = inPreparazione.putIfAbsent(nome, mia);
+        if (giaInCorso != null) {
+            log.info("Frase gia' in preparazione, aspetto quella: {}", nome);
+            return aspettaChiGiaGenera(giaInCorso);
+        }
+
+        // 3. tocca a noi: generiamo e manteniamo la promessa (con l'mp3 o con l'errore)
         try {
-            Path cartella = Path.of(props.audio().cartella());
+            Path pronto = generaSeManca(testo, cartella, mp3);
+            mia.complete(pronto);
+            return pronto;
+        } catch (RuntimeException e) {
+            mia.completeExceptionally(e);                 // chi aspettava riceve lo stesso errore
+            throw e;
+        } finally {
+            inPreparazione.remove(nome, mia);             // toglie SOLO la nostra promessa
+        }
+    }
+
+    // Chi arriva dopo aspetta il lavoro dell'altro, senza chiamare Piper
+    private Path aspettaChiGiaGenera(CompletableFuture<Path> giaInCorso) {
+        try {
+            Path pronto = giaInCorso.get(ATTESA_MASSIMA_SECONDI, TimeUnit.SECONDS);
+            segnaComeUsato(pronto);
+            return pronto;
+        } catch (ExecutionException e) {
+            // la generazione dell'altro e' fallita (es. Piper spento): stesso esito anche per noi
+            throw new SintesiException("Impossibile generare l'audio: " + e.getCause().getMessage(), e.getCause());
+        } catch (TimeoutException e) {
+            throw new SintesiException("L'audio non e' stato pronto in " + ATTESA_MASSIMA_SECONDI + " secondi", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SintesiException("Attesa dell'audio interrotta", e);
+        }
+    }
+
+    private Path generaSeManca(String testo, Path cartella, Path mp3) {
+        try {
             Files.createDirectories(cartella);
 
-            Path mp3 = cartella.resolve(nomeFile(testo) + ".mp3");
+            // Ricontrollo: un altro potrebbe aver finito proprio mentre entravamo nella mappa
             if (Files.exists(mp3)) {
-                log.debug("Audio gia' pronto: {}", mp3.getFileName());
-                segnaComeUsato(mp3);                          // NUOVO: "appena ascoltato", la pulizia lo lascia stare
-                return mp3;                                   // cache: niente Piper
+                segnaComeUsato(mp3);
+                return mp3;
             }
 
             // File temporanei con nome unico: due richieste insieme non si pestano i piedi
@@ -96,7 +158,7 @@ public class SintesiService {
         }
     }
 
-    // NUOVO: come il comando "touch": la data del file diventa adesso.
+    // Come il comando "touch": la data del file diventa adesso.
     // Se non ci riesce (file bloccato, permessi...) non e' grave: l'audio si ascolta lo stesso,
     // al massimo verra' cancellato un po' prima e poi rigenerato
     private void segnaComeUsato(Path mp3) {
