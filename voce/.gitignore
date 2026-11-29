@@ -31,3 +31,7 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# Chatterbox: i campioni sono voci di persone, non vanno su GitHub
+chatterbox/campioni/
+chatterbox/.venv/
