@@ -5,6 +5,8 @@ import it.econelsilenzio.voce.service.SintesiService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -22,7 +24,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-// Carica solo il controller (+ il gestore degli errori): niente Piper, niente ffmpeg
+/*
+ * Test del controller della voce: carica solo il controller (+ il gestore degli errori), niente Piper ne' Chatterbox.
+ *
+ * Avvio (dalla cartella voce):
+ *   .\mvnw test -Dtest=VoceControllerTest      solo questa classe
+ *   .\mvnw test                                tutti i test di voce
+ */
 @WebMvcTest(VoceController.class)
 class VoceControllerTest {
 
@@ -43,7 +51,8 @@ class VoceControllerTest {
         byte[] audioFinto = "ID3 audio finto".getBytes();
         Path mp3 = mp3Finto(audioFinto);
 
-        when(sintesiService.sintetizza("C'era una volta un piccolo porto.")).thenReturn(mp3);
+        // senza il parametro voce, il service riceve null (= la voce di application.properties)
+        when(sintesiService.sintetizza("C'era una volta un piccolo porto.", null)).thenReturn(mp3);
 
         mockMvc.perform(get(URL).param("testo", "C'era una volta un piccolo porto."))
                 .andExpect(status().isOk())
@@ -55,13 +64,35 @@ class VoceControllerTest {
     @Test
     @DisplayName("gli spazi all'inizio e alla fine del testo vengono tolti prima della sintesi")
     void testoConSpazi() throws Exception {
-        when(sintesiService.sintetizza("Era una notte buia.")).thenReturn(mp3Finto("audio".getBytes()));
+        when(sintesiService.sintetizza("Era una notte buia.", null)).thenReturn(mp3Finto("audio".getBytes()));
 
         mockMvc.perform(get(URL).param("testo", "   Era una notte buia.   "))
                 .andExpect(status().isOk());
 
         // il service riceve il testo gia' "pulito": stessa frase = stesso file in cache
-        verify(sintesiService).sintetizza("Era una notte buia.");
+        verify(sintesiService).sintetizza("Era una notte buia.", null);
+    }
+
+    @Test
+    @DisplayName("GET con voce=stella → il service riceve la voce scelta")
+    void voceScelta() throws Exception {
+        when(sintesiService.sintetizza("Ciao.", "stella")).thenReturn(mp3Finto("audio".getBytes()));
+
+        mockMvc.perform(get(URL).param("testo", "Ciao.").param("voce", "stella"))
+                .andExpect(status().isOk());
+
+        verify(sintesiService).sintetizza("Ciao.", "stella");
+    }
+
+    @ParameterizedTest(name = "voce [{0}] → 400")
+    @ValueSource(strings = {"../stella", "Stella", "stella.wav", "a b", "", "abcdefghijabcdefghijabcdefghijx"})
+    @DisplayName("GET con una voce dal nome non ammesso → 400 e il service non viene chiamato")
+    void voceNonAmmessa(String voce) throws Exception {
+        mockMvc.perform(get(URL).param("testo", "Ciao.").param("voce", voce))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        verifyNoInteractions(sintesiService);
     }
 
     @Test
@@ -97,9 +128,9 @@ class VoceControllerTest {
     }
 
     @Test
-    @DisplayName("Piper non disponibile → 503: il frontend passera' alla voce del browser")
+    @DisplayName("voce non disponibile → 503: il frontend passera' alla voce del browser")
     void voceNonDisponibile() throws Exception {
-        when(sintesiService.sintetizza("Ciao."))
+        when(sintesiService.sintetizza("Ciao.", null))
                 .thenThrow(new SintesiException("Il server di Piper non e' disponibile"));
 
         mockMvc.perform(get(URL).param("testo", "Ciao."))

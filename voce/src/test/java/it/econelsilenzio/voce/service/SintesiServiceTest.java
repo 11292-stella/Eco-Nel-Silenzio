@@ -554,4 +554,46 @@ class SintesiServiceTest {
             return false;
         }
     }
+
+    @Test
+    @DisplayName("il lettore sceglie \"riccardo\" → solo Piper, Chatterbox non viene chiamato")
+    void voceRiccardoNonChiamaChatterbox() {
+        piperInErrore500();                        // basta contare le chiamate, niente ffmpeg
+
+        assertThatThrownBy(() -> serviceConChatterbox(urlChatterbox).sintetizza("Ciao.", "riccardo"))
+                .isInstanceOf(SintesiException.class);
+
+        assertThat(chiamateChatterbox.get()).isZero();
+        assertThat(chiamate.get()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("il lettore sceglie un'altra voce → arriva a Chatterbox al posto di quella dei properties")
+    void voceSceltaArrivaAChatterbox() {
+        statoChatterbox = 500;
+        piperInErrore500();
+
+        assertThatThrownBy(() -> serviceConChatterbox(urlChatterbox).sintetizza("Ciao.", "stella"))
+                .isInstanceOf(SintesiException.class);
+
+        assertThat(corpoChatterbox)
+                .contains("\"voce\":\"stella\"")
+                .doesNotContain("giuseppe");
+        assertThat(chiamate.get()).isEqualTo(1);   // voce non disponibile → Riccardo come riserva
+    }
+
+    @Test
+    @EnabledIf("ffmpegInstallato")
+    @DisplayName("stessa frase con due voci diverse → due mp3 diversi (Giuseppe e Stella non si mescolano)")
+    void vociDiverseMp3Diversi() throws IOException {
+        SintesiService service = serviceConChatterbox(urlChatterbox);
+
+        Path giuseppe = service.sintetizza("Era una notte buia.", "giuseppe");
+        Path stella = service.sintetizza("Era una notte buia.", "stella");
+
+        assertThat(stella).isNotEqualTo(giuseppe);
+        assertThat(chiamateChatterbox.get()).isEqualTo(2);
+        assertThat(service.sintetizza("Era una notte buia.", null)).isEqualTo(giuseppe);   // senza voce = giuseppe
+        assertThat(chiamateChatterbox.get()).isEqualTo(2);                              // ...ed e' gia' in cache
+    }
 }

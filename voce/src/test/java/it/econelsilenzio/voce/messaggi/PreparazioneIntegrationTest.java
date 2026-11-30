@@ -59,20 +59,20 @@ class PreparazioneIntegrationTest {
                 {"libroId":5,"pagina":4,"testo":"Era una notte buia."}""");
 
         // il listener lavora in un altro thread: si aspetta fino a 5 secondi
-        verify(sintesiService, timeout(5000)).sintetizza("Era una notte buia.");
+        verify(sintesiService, timeout(5000)).sintetizzaInAnticipo("Era una notte buia.");
     }
 
     @Test
     @DisplayName("Piper spento → una sola chiamata, il messaggio NON torna in coda (niente giro infinito)")
     void piperSpentoNessunGiroInfinito() {
-        when(sintesiService.sintetizza(anyString()))
+        when(sintesiService.sintetizzaInAnticipo(anyString()))
                 .thenThrow(new SintesiException("Il server di Piper non e' disponibile"));
 
         pubblica("""
                 {"libroId":5,"pagina":4,"testo":"Uno."}""");
 
         // after: aspetta 2 secondi INTERI e poi controlla che le chiamate siano state esattamente 1
-        verify(sintesiService, after(2000).times(1)).sintetizza("Uno.");
+        verify(sintesiService, after(2000).times(1)).sintetizzaInAnticipo("Uno.");
         assertThat(messaggiInCoda()).isZero();
     }
 
@@ -81,13 +81,13 @@ class PreparazioneIntegrationTest {
     void messaggioRotto() {
         pubblica("questo non e' JSON");
 
-        verify(sintesiService, after(2000).never()).sintetizza(anyString());
+        verify(sintesiService, after(2000).never()).sintetizzaInAnticipo(anyString());
         assertThat(messaggiInCoda()).isZero();
 
         // e la coda continua a funzionare per i messaggi dopo
         pubblica("""
                 {"libroId":5,"pagina":4,"testo":"Dopo."}""");
-        verify(sintesiService, timeout(5000)).sintetizza("Dopo.");
+        verify(sintesiService, timeout(5000)).sintetizzaInAnticipo("Dopo.");
     }
 
     // --- utilità ---

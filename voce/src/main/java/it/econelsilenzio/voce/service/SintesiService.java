@@ -40,6 +40,8 @@ import java.util.concurrent.TimeoutException;
  * Due modi di chiedere:
  *   - sintetizza(...)           il LETTORE: precedenza su Chatterbox, Riccardo come riserva
  *   - sintetizzaInAnticipo(...) RabbitMQ:   bassa precedenza; se Chatterbox non ce la fa, si salta
+ * Il lettore puo' scegliere la voce: "riccardo" = solo Piper; un altro nome = quella voce di Chatterbox;
+ * nessuna = quella di application.properties.
  * Gli mp3 restano salvati: la stessa frase con la stessa voce non viene generata due volte (cache su disco).
  * La data di ogni mp3 = l'ultima volta che e' stato usato: la pulizia cancella quelli non ascoltati da tempo.
  * Se la stessa frase e' GIA' in preparazione, chi arriva dopo aspetta quella ("single-flight"),
@@ -48,6 +50,9 @@ import java.util.concurrent.TimeoutException;
 @Slf4j
 @Service
 public class SintesiService {
+
+    // Il nome con cui il lettore sceglie Piper
+    public static final String RICCARDO = "riccardo";
 
     // Oltre questo tempo il motore o ffmpeg si considerano bloccati
     private static final long TIMEOUT_SECONDI = 60;
@@ -99,14 +104,24 @@ public class SintesiService {
         this(props, CHATTERBOX_SPENTO);
     }
 
-    /**
-     * Il LETTORE: la frase che qualcuno sta ascoltando adesso.
-     * Prima con la voce clonata (se attiva, con precedenza), altrimenti, o se non ci riesce, con Riccardo.
-     */
+    /** Il LETTORE, con la voce di application.properties. */
     public Path sintetizza(String testo) {
-        if (chatterbox.attivo()) {
+        return sintetizza(testo, null);
+    }
+
+    /**
+     * Il LETTORE: la frase che qualcuno sta ascoltando adesso, con la voce scelta.
+     * voce = "riccardo" → solo Piper; un altro nome → quella voce di Chatterbox (Riccardo come riserva);
+     * null o vuota → quella di application.properties.
+     * Il nome arriva gia' controllato dal controller ([a-z0-9_-]).
+     */
+    public Path sintetizza(String testo, String voce) {
+        boolean sceltoRiccardo = RICCARDO.equals(voce);
+
+        if (chatterbox.attivo() && !sceltoRiccardo) {
+            String voceChatterbox = (voce == null || voce.isBlank()) ? chatterbox.voce() : voce;
             try {
-                return sintetizzaCon(motoreChatterbox(LETTORE), testo, false);
+                return sintetizzaCon(motoreChatterbox(LETTORE, voceChatterbox), testo, false);
             } catch (SintesiException e) {
                 // Chatterbox spento, voce inesistente, frase che non sa leggere ("3.")...: tocca a Riccardo
                 log.info("Chatterbox non ha letto la frase, la legge Riccardo: {}", e.getMessage());
@@ -116,13 +131,13 @@ public class SintesiService {
     }
 
     /**
-     * RabbitMQ: una frase preparata in ANTICIPO. Bassa precedenza su Chatterbox.
+     * RabbitMQ: una frase preparata in ANTICIPO, con la voce di application.properties. Bassa precedenza su Chatterbox.
      * Se Chatterbox non ce la fa (GPU occupata dal lettore, spento...) NON si ripiega su Riccardo:
      * Riccardo ci mette 200 ms, prepararlo prima non serve. Con Chatterbox spento nei properties si prepara Riccardo.
      */
     public Path sintetizzaInAnticipo(String testo) {
         if (chatterbox.attivo()) {
-            return sintetizzaCon(motoreChatterbox(ANTICIPO), testo, true);
+            return sintetizzaCon(motoreChatterbox(ANTICIPO, chatterbox.voce()), testo, true);
         }
         return sintetizzaCon(motorePiper(), testo, true);
     }
@@ -253,9 +268,9 @@ public class SintesiService {
     }
 
     // priorita' = la corsia nel server di Chatterbox ("lettore" o "anticipo"). Non entra nell'impronta:
-    // la stessa frase preparata in anticipo e' lo stesso mp3 che poi chiede il lettore
-    private Motore motoreChatterbox(String priorita) {
-        String voce = chatterbox.voce();
+    // la stessa frase preparata in anticipo e' lo stesso mp3 che poi chiede il lettore.
+    // voce = entra nell'impronta: Giuseppe e Stella hanno mp3 diversi
+    private Motore motoreChatterbox(String priorita, String voce) {
         Map<String, Object> parametri = new HashMap<>();
         parametri.put("priorita", priorita);
         if (voce != null && !voce.isBlank()) {
@@ -285,7 +300,7 @@ public class SintesiService {
                     .retrieve()
                     .body(byte[].class);                  // la risposta e' il file .wav
         } catch (RestClientException e) {
-            // Server spento, errore, timeout, GPU occupata (503 per un anticipo)...
+            // Server spento, errore, timeout, voce inesistente (404), GPU occupata (503 per un anticipo)...
             log.warn("Il server di {} non risponde su {}: {}", motore.nome(), motore.url(), e.getMessage());
             throw new SintesiException("Il server di " + motore.nome() + " non e' disponibile", e);
         }
