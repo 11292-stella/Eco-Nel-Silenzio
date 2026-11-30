@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import SelettoreAtmosfera from './SelettoreAtmosfera'
+import SelettoreVoce from './SelettoreVoce'
 import SigilloVoce from './SigilloVoce'
 import { useInattivita } from '../hooks/useInattivita'
 import { useSchermoIntero } from '../hooks/useSchermoIntero'
@@ -13,9 +14,10 @@ import '../styles/ControlliLettura.css'
  *   [◀ Indietro]   (⏮)  (SIGILLO)  (⏭)  [1×]   [Avanti ▶]
  *        ━━━━━━━━━━━━━●──────────   Pagina 1 di 3
  *     ↶ torna alla libreria   ⟲ ricomincia   ⛶ schermo intero
+ *          voce [Riccardo] [✦ Giuseppe] [✦ Stella]
  *        [Notte] [Pioggia] [Bosco] [Mare] [Città]
  *
- * @param voce              quello che restituisce useVoceNarrante
+ * @param voce              quello che restituisce useVoceNarrante (anche la voce scelta e cambiaVoce)
  * @param pronta            false finche' la pagina non e' arrivata
  * @param caricamento       true mentre arriva una pagina nuova (sfogliare e' bloccato)
  * @param numero, totale    pagina attuale e numero di pagine
@@ -174,7 +176,10 @@ export default function ControlliLettura({
         )}
       </div>
 
-      {/* --- Riga 4: l'atmosfera della pagina destra --- */}
+      {/* --- Riga 4: chi legge (compare solo se c'e' piu' di una voce) --- */}
+      <SelettoreVoce voceScelta={voce.voceScelta} onCambia={voce.cambiaVoce} />
+
+      {/* --- Riga 5: l'atmosfera della pagina destra --- */}
       <SelettoreAtmosfera temaAttivo={tema} onCambia={onCambiaTema} />
     </div>
   )

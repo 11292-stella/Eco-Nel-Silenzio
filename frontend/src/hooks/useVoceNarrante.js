@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { urlVoce } from "../api/voce";
 
-// La voce del browser (Web Speech API): la riserva, se il servizio "voce" (Riccardo) non risponde
+// La voce del browser (Web Speech API): la riserva, se il servizio "voce" non risponde
 const VOCE_BROWSER =
   typeof window !== "undefined" && "speechSynthesis" in window;
 
@@ -36,9 +36,33 @@ function salvaVelocita(valore) {
   }
 }
 
+// La voce scelta dal lettore ("riccardo", "giuseppe"...), una sola per tutti i libri (come la velocita').
+// null = nessuna scelta: decide il servizio voce (application.properties)
+const CHIAVE_VOCE = "eco-voce";
+// Stessa regola del servizio voce: solo minuscole, numeri, - e _
+const NOME_VOCE = /^[a-z0-9_-]{1,30}$/;
+
+function leggiVoce() {
+  try {
+    const salvata = localStorage.getItem(CHIAVE_VOCE);
+    return salvata && NOME_VOCE.test(salvata) ? salvata : null;
+  } catch {
+    return null;
+  }
+}
+
+function salvaVoce(nome) {
+  try {
+    localStorage.setItem(CHIAVE_VOCE, nome);
+  } catch {
+    // storage non disponibile: la scelta vale solo finche' la pagina resta aperta
+  }
+}
+
 /**
  * La voce narrante: legge le frasi del foglio una alla volta e dice quale evidenziare.
- * La voce e' Riccardo (servizio voce, Piper); se non risponde si passa alla voce del browser.
+ * La voce e' quella scelta dal lettore (Riccardo o una voce clonata, dal servizio voce);
+ * se il servizio non risponde si passa alla voce del browser.
  *
  * @param frasi         le frasi del foglio visibile: [{ numero, testo }, ...]
  * @param pronto        false mentre la pagina si sta caricando (la voce aspetta)
@@ -53,15 +77,19 @@ function salvaVelocita(valore) {
  *          prossimaVelocita() passa alla velocita' successiva della lista (dopo l'ultima torna alla prima)
  *          fraseSuccessiva()  frase dopo (all'ultima del foglio gira pagina)
  *          frasePrecedente()  frase prima (sulla prima la ricomincia)
+ *          voceScelta         la voce scelta ("riccardo", "giuseppe"...) o null (decide il servizio)
+ *          cambiaVoce(nome)   sceglie un'altra voce: la frase in corso riparte da capo con la voce nuova
  */
 export function useVoceNarrante({ frasi, pronto, ceSuccessivo, onFineFoglio }) {
   const [inAscolto, setInAscolto] = useState(false);
   const [fraseLetta, setFraseLetta] = useState(null);
   const [velocita, setVelocita] = useState(leggiVelocita);
+  // La voce scelta: e' tra le dipendenze dell'effetto, cosi' cambiandola la frase riparte con la voce nuova
+  const [voceScelta, setVoceScelta] = useState(leggiVoce);
   // Cambia a ogni salto di frase (⏮ ⏭): e' tra le dipendenze dell'effetto, cosi' la lettura riparte dalla frase nuova
   const [giro, setGiro] = useState(0);
   const daFrase = useRef(0); // da quale frase del foglio ripartire
-  const riccardoOk = useRef(true); // false se il servizio voce non ha risposto
+  const riccardoOk = useRef(true); // false se il servizio voce non ha risposto (allora legge il browser)
 
   // La velocita' la legge l'effetto della voce, ma cambiarla NON deve far ripartire la lettura:
   // per questo sta anche in un ref, che l'effetto legge senza averlo tra le dipendenze
@@ -106,7 +134,7 @@ export function useVoceNarrante({ frasi, pronto, ceSuccessivo, onFineFoglio }) {
       const audio =
         prossimo?.indice === i
           ? prossimo.audio
-          : new Audio(urlVoce(frasi[i].testo));
+          : new Audio(urlVoce(frasi[i].testo, voceScelta));
       audioCorrente = audio;
       audioRef.current = audio;
       // piu' veloce o piu' lento, ma con la stessa tonalita' (il browser la mantiene da solo)
@@ -114,7 +142,7 @@ export function useVoceNarrante({ frasi, pronto, ceSuccessivo, onFineFoglio }) {
 
       // Intanto prepariamo la frase dopo: quando questa finisce, l'audio e' gia' pronto
       if (i + 1 < frasi.length) {
-        const dopo = new Audio(urlVoce(frasi[i + 1].testo));
+        const dopo = new Audio(urlVoce(frasi[i + 1].testo, voceScelta));
         dopo.preload = "auto";
         prossimo = { indice: i + 1, audio: dopo };
       } else {
@@ -181,7 +209,7 @@ export function useVoceNarrante({ frasi, pronto, ceSuccessivo, onFineFoglio }) {
       audioRef.current = null;
       if (VOCE_BROWSER) window.speechSynthesis.cancel();
     };
-  }, [inAscolto, pronto, frasi, ceSuccessivo, giro]);
+  }, [inAscolto, pronto, frasi, ceSuccessivo, giro, voceScelta]);
 
   // Clic sul sigillo: ascolta / pausa. In pausa la frase resta evidenziata e si riparte da li'
   function alterna() {
@@ -207,6 +235,15 @@ export function useVoceNarrante({ frasi, pronto, ceSuccessivo, onFineFoglio }) {
   function prossimaVelocita() {
     const posizione = VELOCITA.indexOf(velocita);
     cambiaVelocita(VELOCITA[(posizione + 1) % VELOCITA.length]);
+  }
+
+  // Il lettore sceglie un'altra voce: la ricordo e, se sta leggendo, la frase in corso riparte con quella.
+  // Si riprova anche il servizio voce (magari prima non rispondeva e leggeva il browser)
+  function cambiaVoce(nome) {
+    if (!NOME_VOCE.test(nome) || nome === voceScelta) return;
+    riccardoOk.current = true;
+    setVoceScelta(nome);
+    salvaVoce(nome);
   }
 
   // Salta a una frase del foglio: la illumina e, se la voce sta leggendo, riparte da li'
@@ -242,5 +279,7 @@ export function useVoceNarrante({ frasi, pronto, ceSuccessivo, onFineFoglio }) {
     prossimaVelocita,
     fraseSuccessiva,
     frasePrecedente,
+    voceScelta,
+    cambiaVoce,
   };
 }
