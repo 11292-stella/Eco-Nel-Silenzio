@@ -1,20 +1,27 @@
 # Server di Chatterbox (voce clonata) per il servizio voce.
 # Parla "come Piper": POST /synthesize con {"text": ...} → risponde con un .wav.
-# In piu' sa tenere PIU' VOCI: ogni file campioni/<nome>.wav e' una voce, analizzata UNA volta all'avvio.
+# Sa tenere PIU' VOCI: ogni file campioni/<nome>.wav e' una voce, analizzata UNA volta all'avvio.
+# Si caricano SOLO le voci scritte nel comando: la RTX 2050 ha 4 GB e il modello ne usa gia' ~3,3.
+# Fila a due corsie: le frasi del LETTORE passano sempre davanti a quelle preparate in ANTICIPO (RabbitMQ).
 #
 # Come si avvia (PowerShell). Per ora usa l'ambiente di prova-voce (Chatterbox + torch con la GPU):
 #   cd "C:\Users\stell\Desktop\ultimi progetti\Eco_Nel_Silenzio\voce\chatterbox"
 #   & "C:\Users\stell\Desktop\ultimi progetti\prova-voce\.venv\Scripts\Activate.ps1"
-#   python server.py giuseppe        (giuseppe = la voce usata quando la richiesta non ne chiede una)
-#   python server.py                 (senza nome: la voce predefinita di Chatterbox)
+#   python server.py giuseppe            (solo Giuseppe: la prima voce scritta e' quella predefinita)
+#   python server.py giuseppe stella     (Giuseppe e Stella)
+#   python server.py                     (solo la voce di serie di Chatterbox)
+# ⚠️ Nel terminale Ctrl+C FERMA il server: per copiare usare Ctrl+Maiusc+C.
 #
 # Prove da un secondo PowerShell:
 #   Invoke-RestMethod http://127.0.0.1:5051/voci
-#   Invoke-WebRequest -Uri http://127.0.0.1:5051/synthesize -Method Post -ContentType "application/json; charset=utf-8" -Body '{"text":"Era una notte buia.","voce":"stella"}' -OutFile prova.wav
+#   Invoke-WebRequest -Uri http://127.0.0.1:5051/synthesize -Method Post -ContentType "application/json; charset=utf-8" -Body '{"text":"Era una notte buia."}' -OutFile prova.wav
+#   Invoke-WebRequest -Uri http://127.0.0.1:5051/synthesize -Method Post -ContentType "application/json; charset=utf-8" -Body '{"text":"Il vento soffiava sul porto.","priorita":"anticipo"}' -OutFile anticipo.wav
 #   Invoke-WebRequest -Uri http://127.0.0.1:5051/synthesize -Method Post -ContentType "application/json; charset=utf-8" -Body '{"text":"3."}'
 #     → 500 con {"errore": ...}: bug di Chatterbox con i testi cortissimi (il servizio voce usera' Riccardo)
 #
-# Prima di usarlo: riavviare il PC se la GPU e' rimasta in P8 dopo una sospensione (nvidia-smi durante la generazione: P0/P2).
+# Se va lento (Sampling sotto 20 it/s):
+#   - "memoria GPU" nel log vicina a 4 GB → la memoria trabocca nella RAM: meno voci, chiudere altri programmi
+#   - nvidia-smi durante la generazione dice P8 → riavviare il PC (non sospendere)
 # I campioni sono voci di persone: NON vanno su GitHub (cartella campioni/ nel .gitignore).
 
 import io
@@ -36,21 +43,82 @@ SEME = 42                    # seme fisso: la voce resta piu' uguale da una fras
 LINGUA = "it"
 PREDEFINITA = "predefinita"  # la voce che Chatterbox ha di suo
 
+LETTORE = "lettore"          # la frase che qualcuno sta ascoltando ADESSO
+ANTICIPO = "anticipo"        # una frase preparata in anticipo (RabbitMQ)
+CORTESIA_SECONDI = 8         # un anticipo parte solo se il lettore non chiede niente da 8 secondi
+ATTESA_ANTICIPO_SECONDI = 20 # un anticipo non aspetta piu' di cosi': poi rinuncia (503). Meno dei 60 s di voce
+
 CARTELLA_CAMPIONI = Path(__file__).resolve().parent / "campioni"
 # Nomi ammessi: come i temi di immagini. Il nome arriva da fuori (JSON): niente "..", "/", spazi
 NOME_VOCE = re.compile(r"[a-z0-9_-]+")
 
 app = Flask(__name__)
 
-# La GPU e' una sola e il modello anche: una frase alla volta.
-# Il lucchetto protegge ANCHE il cambio di voce (modello.conds): senza, due richieste insieme
-# potrebbero leggere una frase con la voce dell'altra.
-gpu = threading.Lock()
+
+class FilaGpu:
+    """
+    La GPU e il modello sono uno solo: una frase alla volta, ma con due corsie.
+      - lettore:  aspetta solo che la GPU si liberi
+      - anticipo: aspetta che la GPU sia libera E che nessun lettore sia in attesa o attivo
+                  negli ultimi CORTESIA_SECONDI; dopo un'attesa massima rinuncia
+    Protegge ANCHE il cambio di voce (modello.conds): senza, due richieste insieme
+    potrebbero leggere una frase con la voce dell'altra.
+    """
+
+    def __init__(self):
+        self._condizione = threading.Condition()
+        self._occupata = False
+        self._lettori_in_attesa = 0
+        self._ultimo_lettore = 0.0          # time.monotonic() dell'ultima attivita' del lettore
+
+    def entra_lettore(self):
+        with self._condizione:
+            self._lettori_in_attesa += 1
+            self._ultimo_lettore = time.monotonic()
+            while self._occupata:
+                self._condizione.wait()
+            self._lettori_in_attesa -= 1
+            self._occupata = True
+
+    def entra_anticipo(self, attesa_massima: float) -> bool:
+        """True = la GPU e' sua. False = ha aspettato troppo: il lettore aveva la precedenza."""
+        scadenza = time.monotonic() + attesa_massima
+        with self._condizione:
+            while True:
+                adesso = time.monotonic()
+                lettore_attivo = (self._lettori_in_attesa > 0
+                                  or adesso - self._ultimo_lettore < CORTESIA_SECONDI)
+                if not self._occupata and not lettore_attivo:
+                    self._occupata = True
+                    return True
+                rimasto = scadenza - adesso
+                if rimasto <= 0:
+                    return False
+                # si sveglia quando la GPU si libera, o al massimo tra 1 s per ricontrollare la cortesia
+                self._condizione.wait(timeout=min(rimasto, 1.0))
+
+    def esci(self, era_lettore: bool):
+        with self._condizione:
+            self._occupata = False
+            if era_lettore:
+                self._ultimo_lettore = time.monotonic()   # la cortesia conta dalla FINE della sua frase
+            self._condizione.notify_all()
+
+
+fila = FilaGpu()
+
+
+def memoria_gpu() -> str:
+    """Quanta memoria della scheda usa PyTorch: occupata davvero / tenuta da parte."""
+    occupata = torch.cuda.memory_allocated() / 1024 ** 3
+    riservata = torch.cuda.memory_reserved() / 1024 ** 3
+    return f"{occupata:.2f} GB occupati, {riservata:.2f} GB riservati"
+
 
 print("Carico il modello (la prima volta ci vuole un po')...")
 inizio = time.time()
 modello = ChatterboxMultilingualTTS.from_pretrained(device="cuda")
-print(f"Modello caricato in {time.time() - inizio:.1f} s")
+print(f"Modello caricato in {time.time() - inizio:.1f} s — memoria GPU: {memoria_gpu()}")
 
 # nome della voce → il campione gia' analizzato (le "conditionals" di Chatterbox)
 voci = {}
@@ -58,29 +126,30 @@ if modello.conds is not None:
     voci[PREDEFINITA] = modello.conds
 
 
-def carica_voci():
-    """Analizza una volta sola ogni campioni/<nome>.wav (e' la parte lenta: dopo, ogni frase costa meno)."""
-    if not CARTELLA_CAMPIONI.is_dir():
-        print(f"ATTENZIONE: cartella dei campioni non trovata: {CARTELLA_CAMPIONI}")
-        return
-    for campione in sorted(CARTELLA_CAMPIONI.glob("*.wav")):
-        nome = campione.stem
+def carica_voci(nomi):
+    """Analizza una volta sola i campioni richiesti (campioni/<nome>.wav)."""
+    for nome in nomi:
         if not NOME_VOCE.fullmatch(nome):
-            print(f"ATTENZIONE: nome non ammesso, salto il file: {campione.name}")
-            continue
+            print(f"ERRORE: nome di voce non ammesso: {nome!r} (solo minuscole, numeri, - e _)")
+            sys.exit(1)
+        campione = CARTELLA_CAMPIONI / f"{nome}.wav"
+        if not campione.is_file():
+            print(f"ERRORE: campione non trovato: {campione}")
+            sys.exit(1)
         inizio_voce = time.time()
         modello.prepare_conditionals(str(campione))
         voci[nome] = modello.conds          # prepare_conditionals crea un oggetto nuovo ogni volta
         print(f"Voce '{nome}' pronta in {time.time() - inizio_voce:.1f} s")
 
 
-carica_voci()
+# Le voci da caricare sono quelle scritte nel comando; la prima e' quella usata quando la richiesta non ne chiede una
+nomi_richiesti = sys.argv[1:]
+carica_voci(nomi_richiesti)
+voce_iniziale = nomi_richiesti[0] if nomi_richiesti else PREDEFINITA
 
-voce_iniziale = sys.argv[1] if len(sys.argv) > 1 else PREDEFINITA
-if voce_iniziale not in voci:
-    print(f"ERRORE: la voce '{voce_iniziale}' non esiste. Voci disponibili: {sorted(voci)}")
-    sys.exit(1)
+torch.cuda.empty_cache()                    # restituisce la memoria usata solo per analizzare i campioni
 print(f"Voci disponibili: {sorted(voci)} — senza richiesta si usa: {voce_iniziale}")
+print(f"Memoria GPU dopo l'avvio: {memoria_gpu()}")
 
 
 def in_wav(audio: torch.Tensor, frequenza: int) -> bytes:
@@ -110,29 +179,45 @@ def sintetizza():
 
     voce = dati.get("voce") or voce_iniziale
     if voce not in voci:
-        # 404: voce sconosciuta. Il servizio voce lo trattera' come "Chatterbox non disponibile" → Riccardo
+        # 404: voce sconosciuta (o non caricata all'avvio). Il servizio voce usera' Riccardo
         return jsonify(errore=f"Voce non trovata: {voce}"), 404
+
+    priorita = dati.get("priorita") or LETTORE      # senza indicazione: e' il lettore
+    if priorita not in (LETTORE, ANTICIPO):
+        return jsonify(errore=f"Priorita' non valida: {priorita} (lettore o anticipo)"), 400
+    lettore = priorita == LETTORE
     # length_scale e noise_scale (di Piper) vengono ignorati
 
     arrivo = time.time()
-    with gpu:
-        attesa = time.time() - arrivo          # quanto e' rimasta in fila dietro ad altre frasi
-        try:
-            modello.conds = voci[voce]         # la voce di questa frase
-            torch.manual_seed(SEME)
-            inizio_frase = time.time()
+    if lettore:
+        fila.entra_lettore()
+    elif not fila.entra_anticipo(ATTESA_ANTICIPO_SECONDI):
+        print(f"[{voce:>11}|anticipo] rinuncio dopo {ATTESA_ANTICIPO_SECONDI} s: il lettore ha la precedenza | {testo[:40]}")
+        return jsonify(errore="GPU occupata: il lettore ha la precedenza"), 503
+    attesa = time.time() - arrivo                    # quanto e' rimasta in fila
+
+    try:
+        modello.conds = voci[voce]                   # la voce di questa frase
+        torch.manual_seed(SEME)
+        inizio_frase = time.time()
+        with torch.inference_mode():                 # niente memoria per l'addestramento: serve solo leggere
             audio = modello.generate(testo, language_id=LINGUA)
-            tempo = time.time() - inizio_frase
-        except Exception as e:
-            # Es. testi cortissimi come "3.": Chatterbox va in IndexError (bug della libreria).
-            # Niente pagina HTML: un JSON chiaro e una riga leggibile nel log. Il server resta acceso.
-            print(f"[{voce:>11}] ERRORE su {testo!r}: {type(e).__name__}: {e}")
-            return jsonify(errore=f"Chatterbox non e' riuscito a leggere la frase: {type(e).__name__}"), 500
+        tempo = time.time() - inizio_frase
+        audio = audio.detach().cpu()                 # l'audio lascia la GPU subito
+    except Exception as e:
+        # Es. testi cortissimi come "3.": Chatterbox va in IndexError (bug della libreria).
+        # Niente pagina HTML: un JSON chiaro e una riga leggibile nel log. Il server resta acceso.
+        print(f"[{voce:>11}|{priorita:>8}] ERRORE su {testo!r}: {type(e).__name__}: {e}")
+        return jsonify(errore=f"Chatterbox non e' riuscito a leggere la frase: {type(e).__name__}"), 500
+    finally:
+        torch.cuda.empty_cache()                     # la memoria di lavoro della frase torna libera
+        fila.esci(lettore)                           # SEMPRE, anche dopo un errore: altrimenti la GPU resta "occupata"
 
     durata = audio.shape[-1] / modello.sr
     rapporto = tempo / durata if durata > 0 else 0
-    print(f"[{voce:>11}] [{len(testo):4d} car.] fila {attesa:5.1f} s | generata in {tempo:5.1f} s | "
+    print(f"[{voce:>11}|{priorita:>8}] [{len(testo):4d} car.] fila {attesa:5.1f} s | generata in {tempo:5.1f} s | "
           f"audio {durata:5.1f} s | rapporto {rapporto:.2f} | {testo[:40]}")
+    print(f"              memoria GPU: {memoria_gpu()}")
 
     return Response(in_wav(audio, modello.sr), mimetype="audio/wav")
 
