@@ -1,7 +1,8 @@
 # Server di Chatterbox (voce clonata) per il servizio voce.
 # Parla "come Piper": POST /synthesize con {"text": ...} → risponde con un .wav.
 # Sa tenere PIU' VOCI: ogni file campioni/<nome>.wav e' una voce, analizzata UNA volta all'avvio.
-# Si caricano SOLO le voci scritte nel comando: la RTX 2050 ha 4 GB e il modello ne usa gia' ~3,3.
+# Si caricano SOLO le voci scritte nel comando: la RTX 2050 ha 4 GB e il modello ne usa gia' ~3.
+# Le voci analizzate restano nella RAM del PC: sulla GPU va solo quella che sta leggendo, il tempo di una frase.
 # Fila a due corsie: le frasi del LETTORE passano sempre davanti a quelle preparate in ANTICIPO (RabbitMQ).
 #
 # Come si avvia (PowerShell). Per ora usa l'ambiente di prova-voce (Chatterbox + torch con la GPU):
@@ -61,7 +62,7 @@ class FilaGpu:
       - lettore:  aspetta solo che la GPU si liberi
       - anticipo: aspetta che la GPU sia libera E che nessun lettore sia in attesa o attivo
                   negli ultimi CORTESIA_SECONDI; dopo un'attesa massima rinuncia
-    Protegge ANCHE il cambio di voce (modello.conds): senza, due richieste insieme
+    Protegge ANCHE il cambio di voce (modello.conds, spostata sulla GPU): senza, due richieste insieme
     potrebbero leggere una frase con la voce dell'altra.
     """
 
@@ -122,8 +123,15 @@ print(f"Modello caricato in {time.time() - inizio:.1f} s — memoria GPU: {memor
 
 # nome della voce → il campione gia' analizzato (le "conditionals" di Chatterbox)
 voci = {}
+GPU = "cuda"
+RAM = "cpu"
+
+# La voce di serie di Chatterbox: anche lei nella RAM, la GPU resta libera
 if modello.conds is not None:
-    voci[PREDEFINITA] = modello.conds
+    voci[PREDEFINITA] = modello.conds.to(RAM)
+    modello.conds = None
+torch.cuda.empty_cache()
+print(f"Voce di serie spostata nella RAM — memoria GPU: {memoria_gpu()}")
 
 
 def carica_voci(nomi):
@@ -137,9 +145,15 @@ def carica_voci(nomi):
             print(f"ERRORE: campione non trovato: {campione}")
             sys.exit(1)
         inizio_voce = time.time()
-        modello.prepare_conditionals(str(campione))
-        voci[nome] = modello.conds          # prepare_conditionals crea un oggetto nuovo ogni volta
-        print(f"Voce '{nome}' pronta in {time.time() - inizio_voce:.1f} s")
+        # inference_mode: senza, PyTorch si tiene sulla GPU tutti i passaggi intermedi dell'analisi
+        # (servirebbero solo per addestrare il modello): ~270 MB per voce che restavano attaccati alla voce
+        with torch.inference_mode():
+            modello.prepare_conditionals(str(campione))
+        # prepare_conditionals crea un oggetto nuovo sulla GPU: lo spostiamo nella RAM e liberiamo la GPU
+        voci[nome] = modello.conds.to(RAM)
+        modello.conds = None
+        torch.cuda.empty_cache()
+        print(f"Voce '{nome}' pronta in {time.time() - inizio_voce:.1f} s (nella RAM) — memoria GPU: {memoria_gpu()}")
 
 
 # Le voci da caricare sono quelle scritte nel comando; la prima e' quella usata quando la richiesta non ne chiede una
@@ -147,7 +161,6 @@ nomi_richiesti = sys.argv[1:]
 carica_voci(nomi_richiesti)
 voce_iniziale = nomi_richiesti[0] if nomi_richiesti else PREDEFINITA
 
-torch.cuda.empty_cache()                    # restituisce la memoria usata solo per analizzare i campioni
 print(f"Voci disponibili: {sorted(voci)} — senza richiesta si usa: {voce_iniziale}")
 print(f"Memoria GPU dopo l'avvio: {memoria_gpu()}")
 
@@ -197,7 +210,8 @@ def sintetizza():
     attesa = time.time() - arrivo                    # quanto e' rimasta in fila
 
     try:
-        modello.conds = voci[voce]                   # la voce di questa frase
+        # la voce di questa frase: dalla RAM alla GPU (pochi millisecondi), solo per il tempo della frase
+        modello.conds = voci[voce].to(GPU)
         torch.manual_seed(SEME)
         inizio_frase = time.time()
         with torch.inference_mode():                 # niente memoria per l'addestramento: serve solo leggere
@@ -210,6 +224,9 @@ def sintetizza():
         print(f"[{voce:>11}|{priorita:>8}] ERRORE su {testo!r}: {type(e).__name__}: {e}")
         return jsonify(errore=f"Chatterbox non e' riuscito a leggere la frase: {type(e).__name__}"), 500
     finally:
+        if modello.conds is not None:
+            modello.conds.to(RAM)                    # la voce torna nella RAM (to() la sposta "sul posto")
+            modello.conds = None
         torch.cuda.empty_cache()                     # la memoria di lavoro della frase torna libera
         fila.esci(lettore)                           # SEMPRE, anche dopo un errore: altrimenti la GPU resta "occupata"
 
