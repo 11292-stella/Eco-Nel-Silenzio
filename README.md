@@ -5,16 +5,16 @@ Lettore di PDF con voce narrante, costruito a **microservizi**.
 Carichi un PDF (un racconto, un libro) e l'applicazione lo mostra come un **libro aperto** su una scrivania a lume di candela:
 - pagina sinistra: il testo, con la **frase letta evidenziata**
 - pagina destra: **illustrazioni d'atmosfera** in dissolvenza (notte, pioggia, bosco, mare…), scelte dal lettore
-- intanto una **voce sintetica** legge il testo, frase per frase, e gira pagina da sola
+- intanto una **voce** legge il testo, frase per frase, e gira pagina da sola: una voce sintetica italiana oppure una **voce clonata** da pochi secondi di registrazione
 
-> 🚧 Progetto in sviluppo. `libri`, `gateway`, `voce`, `immagini`, RabbitMQ e il `frontend` funzionano; il servizio `assistente` (Ollama) è in arrivo.
+> 🚧 Progetto in sviluppo. `libri`, `gateway`, `voce`, `immagini`, RabbitMQ, la voce clonata e il `frontend` funzionano; la scelta della voce dal frontend e il servizio `assistente` (Ollama) sono in arrivo.
 
 ## Architettura
 
 ```
-                 Frontend React (libro aperto)               porta 5173
+                 Frontend React (libro aperto)                     porta 5173
                               │
-                         API Gateway                          porta 8080
+                         API Gateway                                porta 8080
                     (Spring Cloud Gateway)
           ┌───────────────────┼────────────────────┐
         libri               voce               immagini
@@ -22,10 +22,12 @@ Carichi un PDF (un racconto, un libro) e l'applicazione lo mostra come un **libr
      PostgreSQL              │              catalogo su file
       porta 8081         porta 8082           porta 8083
           │                  │ HTTP
-          │            server di Piper                        porta 5050
-          │          (Docker, voce italiana)
+          │        ┌─────────┴──────────┐
+          │   Chatterbox (GPU)     server di Piper                  porte 5051 / 5050
+          │   voce clonata,        (Docker, voce italiana)
+          │   prima scelta         riserva
           │                  ▲
-          └──▶ RabbitMQ ─────┘                                porta 5672
+          └──▶ RabbitMQ ─────┘                                      porta 5672
            (frasi da preparare in anticipo)
 ```
 
@@ -37,20 +39,29 @@ Il codice è organizzato in un **monorepo**: un repository, una cartella per ser
 |---|---|---|---|
 | `gateway` | unico punto di ingresso, instrada `/api/libri/**`, `/api/voce/**` e `/api/immagini/**` | 8080 | ✅ |
 | `libri` | riceve il PDF, estrae il testo (PDFBox), toglie intestazioni e piè di pagina ripetuti, lo divide in pagine e frasi (gestisce abbreviazioni, iniziali, dialoghi). Quando si apre una pagina, manda su **RabbitMQ** le frasi della pagina successiva | 8081 | ✅ |
-| `voce` | trasforma una frase in mp3: voce sintetica con **Piper** (server sempre acceso in Docker) e tonalità abbassata con **ffmpeg**, con cache su disco. Legge da **RabbitMQ** le frasi da preparare in anticipo | 8082 | ✅ |
+| `voce` | trasforma una frase in mp3: **voce clonata** con Chatterbox (se attivo) o voce sintetica con **Piper**, poi **ffmpeg**; cache su disco. Legge da **RabbitMQ** le frasi da preparare in anticipo | 8082 | ✅ |
+| Chatterbox (`voce/chatterbox`) | server Python sulla GPU che legge con una **voce clonata** da un breve campione | 5051 | ✅ (facoltativo, solo in locale) |
+| Piper (`voce/piper`) | server di sintesi vocale in Docker, voce italiana maschile | 5050 | ✅ |
 | `immagini` | catalogo delle atmosfere: una cartella per tema con le immagini e un `tema.json`, nessun database | 8083 | ✅ |
 | `frontend` | libreria con caricamento ed eliminazione dei PDF, pagina di lettura a libro aperto con voce narrante, plancia dei comandi e selettore dell'atmosfera | 5173 | ✅ |
 | RabbitMQ | coda delle frasi da preparare in anticipo (`libri` → `voce`) | 5672 | ✅ |
 | `assistente` | suggerisce l'atmosfera del libro con Ollama (in locale) | – | ⏳ |
 
 ### La voce
-- Ogni frase viene letta da **Piper** (text-to-speech neurale, in locale, gratuito), con una voce italiana maschile.
-- Piper gira come **server HTTP sempre acceso** in un container Docker: il modello si carica una volta sola.
-  Misurato dal log: da circa **3800 ms** per frase (avviando Piper ogni volta) a **100-300 ms**.
-- **ffmpeg** abbassa leggermente la tonalità e converte in mp3.
-- Gli mp3 restano in **cache** su disco: la stessa frase non viene generata due volte.
+Tre livelli, dal migliore al più semplice: se uno non risponde, la frase la legge il successivo.
+
+```
+voce clonata (Chatterbox) ──non risponde / sbaglia la frase──▶ Riccardo (Piper) ──non risponde──▶ voce del browser
+```
+
+- **Piper** (text-to-speech neurale, in locale, gratuito) legge con una voce italiana maschile. Gira come **server HTTP sempre acceso** in Docker: il modello si carica una volta sola. Misurato dal log: da circa **3800 ms** per frase (avviando Piper ogni volta) a **100-300 ms**.
+- **Chatterbox Multilingual** (Resemble AI, licenza MIT) legge con una **voce clonata** da 10-20 secondi di registrazione, senza addestramento ("zero-shot"). Gira sulla **GPU**, più lento di Piper (circa 1,6-1,8 secondi di lavoro per ogni secondo di audio su una RTX 2050).
+- La scelta avviene **frase per frase**: se Chatterbox è spento o non sa leggere una frase (per esempio un numero da solo come "3."), quella frase la legge Riccardo e la successiva torna alla voce clonata.
+- **ffmpeg** regola la tonalità (Riccardo un po' più basso, la voce clonata invariata) e converte in mp3.
+- Gli mp3 restano in **cache** su disco: la stessa frase con la stessa voce non viene generata due volte. Nel nome del file entra anche la voce, quindi voci diverse non si mescolano.
+- Se la stessa frase è **già in preparazione** (per esempio da RabbitMQ e dal lettore insieme), chi arriva dopo aspetta quella invece di generarla di nuovo (*single-flight* con `ConcurrentHashMap.putIfAbsent` e `CompletableFuture`).
 - La cache si **pulisce da sola** (all'avvio e ogni notte): via gli audio non ascoltati da 7 giorni e, oltre i 500 MB, i meno usati (LRU).
-- Mentre una frase suona, il frontend **scarica già la successiva**: nessuna attesa tra una frase e l'altra.
+- Mentre una frase suona, il frontend **scarica già la successiva**.
 - Se il servizio voce non risponde, il frontend passa alla **voce del browser** (Web Speech API): il sistema degrada in modo controllato invece di rompersi.
 
 ### La preparazione in anticipo (RabbitMQ)
@@ -58,13 +69,14 @@ Il codice è organizzato in un **monorepo**: un repository, una cartella per ser
 GET pagina 3 ──▶ libri ──risponde subito──▶ frontend
                    │ (@Async)
                    └─▶ exchange eco.voce ──prepara──▶ coda voce.preparazione ──▶ voce
-                       una frase per messaggio, in JSON          una alla volta → Piper → cache
+                       una frase per messaggio, in JSON     (TTL 5 min)     una alla volta, bassa precedenza → cache
 ```
 - Quando il lettore apre una pagina, `libri` manda in coda le frasi della **pagina successiva**; `voce` le genera in background. Quando il lettore ci arriva, l'audio è **già in cache**.
 - `libri` **non aspetta** (`@Async`) e non sa nemmeno che `voce` esiste: conosce solo l'exchange.
-- Se `voce` è spento, i messaggi **aspettano in coda**. Se RabbitMQ è spento, la lettura funziona lo stesso (l'audio si genera al momento).
-- `voce` lavora **una frase alla volta** (`prefetch = 1`), per non intasare Piper mentre il lettore ascolta.
-- Una frase che fallisce (es. Piper spento) o un messaggio rotto vengono **scartati**: niente giri infiniti.
+- Se `voce` è spento, i messaggi **aspettano in coda**, ma al massimo **5 minuti** (TTL): una frase rimasta in coda più a lungo vuol dire che il lettore ha smesso o ha cambiato libro, e viene buttata. Se RabbitMQ è spento, la lettura funziona lo stesso (l'audio si genera al momento).
+- **Il lettore passa sempre davanti**: con la voce clonata la GPU è una sola, quindi il server di Chatterbox ha una fila a **due corsie**. Le frasi preparate in anticipo partono solo se il lettore non chiede niente da qualche secondo, e rinunciano dopo un'attesa massima. Una frase in anticipo che non trova posto viene saltata: si genererà quando serve.
+- `voce` lavora **una frase alla volta** (`prefetch = 1`).
+- Una frase che fallisce o un messaggio rotto vengono **scartati**: niente giri infiniti.
 - Il contratto tra i due servizi è il **JSON**, non una classe Java condivisa.
 
 ### Le atmosfere
@@ -73,13 +85,18 @@ GET pagina 3 ──▶ libri ──risponde subito──▶ frontend
 - Protezione dal **path traversal** con due difese indipendenti: nomi ammessi solo con una whitelist di caratteri + percorso normalizzato che deve restare dentro la cartella del tema.
 - Il lettore sceglie l'atmosfera dalla plancia; la scelta si ricorda **per ogni libro**.
 
+### Voce clonata e privacy
+- I **campioni di voce** (`voce/chatterbox/campioni/*.wav`) **non sono nel repository**: sono voci di persone reali, registrate con il loro consenso. Chi clona il progetto usa i propri campioni.
+- Chatterbox inserisce in ogni audio un **watermark** invisibile (PerTh) che lo identifica come generato dall'AI.
+- La voce clonata gira **solo in locale**: nella demo pubblica resta la voce di Piper.
+
 ## Stack
 
 **Backend**: Java 21 · Spring Boot 4 · Spring Cloud Gateway · Spring Data JPA · Spring AMQP · PostgreSQL · Flyway · PDFBox · Swagger/OpenAPI · Docker / Docker Compose
 
 **Messaggi**: RabbitMQ
 
-**Voce**: Piper (text-to-speech) · ffmpeg
+**Voce**: Piper (text-to-speech) · Chatterbox Multilingual (voice cloning) · Python · Flask · PyTorch (CUDA) · ffmpeg
 
 **Frontend**: React · Vite · React Router · Bootstrap 5
 
@@ -104,8 +121,10 @@ Il progetto segue la **piramide dei test**. I test nascono **insieme** al codice
 | Servizio | Test | Dettaglio |
 |---|---|---|
 | `libri` | **40** | 23 unit, 6 di integrazione (PostgreSQL in Testcontainers), 10 di controller, 1 di avvio |
-| `voce` | **30** | 6 di controller, 5 della sintesi con un **server di Piper finto**, 6 della pulizia della cache, 9 del listener RabbitMQ, 3 di integrazione con **RabbitMQ in Testcontainers**, 1 di avvio. Il test che usa ffmpeg viene saltato se ffmpeg non è installato |
+| `voce` | **42** | 6 di controller; 16 della sintesi con un **server finto** che fa sia Piper sia Chatterbox (cache, errori, riserva su Riccardo, richieste contemporanee, le due corsie lettore/anticipo); 6 della pulizia della cache; 9 del listener RabbitMQ; 1 della coda con TTL; 3 di integrazione con **RabbitMQ in Testcontainers**; 1 di avvio. I test che usano ffmpeg vengono saltati se ffmpeg non è installato |
 | `immagini` | **35** | 22 del catalogo (compreso il path traversal), 12 di controller, 1 di avvio |
+
+Le richieste contemporanee si provano in modo deterministico: il server finto **trattiene la risposta** finché il test non dà il via (`CountDownLatch`), così due richieste si sovrappongono davvero.
 
 ## Avviare il progetto
 
@@ -114,6 +133,7 @@ Requisiti:
 - **Docker Desktop** avviato
 - **Node.js 20.19+** (per il frontend)
 - **ffmpeg** nel PATH (per il servizio `voce`; su Windows: `winget install Gyan.FFmpeg`)
+- solo per la voce clonata (facoltativa): una **GPU NVIDIA** con almeno 4 GB e **Python 3.11**
 
 **1. Server di Piper e RabbitMQ** (una volta sola: poi ripartono da soli con Docker Desktop)
 
@@ -163,6 +183,44 @@ npm run dev
 Poi apri **http://localhost:5173**.
 In sviluppo il frontend chiama solo `/api/...`: il proxy di Vite inoltra le richieste al gateway, quindi non servono configurazioni CORS.
 
+**5. Voce clonata con Chatterbox (facoltativa)**
+
+Senza questo passo l'applicazione funziona lo stesso: legge Riccardo (Piper).
+
+*Una volta sola*: ambiente Python con Chatterbox e PyTorch per la GPU (Windows, PowerShell).
+
+```powershell
+cd voce/chatterbox
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install chatterbox-tts flask
+# Chatterbox installa torch per la CPU: si sostituisce con la STESSA versione per CUDA 12.4
+pip install --force-reinstall --no-deps torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+python -c "import torch; print('GPU:', torch.cuda.is_available())"     # deve dire True
+```
+
+Il modello di Chatterbox (circa 3 GB) si scarica **da solo** al primo avvio.
+
+*I campioni di voce*: un file per voce in `voce/chatterbox/campioni/`, con il nome della voce (minuscole, senza spazi né accenti: `giuseppe.wav`). Servono 10-20 secondi di lettura naturale, in una stanza silenziosa. Per convertire una registrazione del telefono (taglia il silenzio iniziale, uniforma il volume, WAV mono a 24 kHz):
+
+```powershell
+ffmpeg -i registrazione.m4a -af "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.1,loudnorm=I=-20:TP=-2:LRA=11" -ac 1 -ar 24000 voce/chatterbox/campioni/giuseppe.wav
+```
+
+*Avvio* (ogni volta, prima di iniziare a leggere):
+
+```powershell
+cd voce/chatterbox
+.\.venv\Scripts\Activate.ps1
+python server.py giuseppe           # la prima voce scritta e' quella usata da voce
+```
+
+È pronto quando scrive `Running on http://127.0.0.1:5051`. Nel terminale **Ctrl+C ferma il server**: per copiare il testo usare Ctrl+Maiusc+C.
+
+La voce usata si sceglie in `voce/src/main/resources/application.properties` (`voce.chatterbox.voce=giuseppe`); con `voce.chatterbox.attivo=false` si usa solo Riccardo.
+
+> ⚠️ Con 4 GB di memoria la GPU è al limite: conviene caricare **una sola voce** e chiudere altri programmi che usano la scheda. Se la generazione è lenta (`Sampling` sotto 20 it/s), `nvidia-smi` durante la lettura dice perché: `P8` = scheda in risparmio energetico (su alcuni portatili succede dopo una sospensione: si risolve riavviando), memoria vicina a 4096 MiB = la memoria trabocca nella RAM.
+
 **Test** (con Docker Desktop avviato), in ogni servizio:
 
 ```bash
@@ -178,6 +236,7 @@ cd libri        # oppure voce, immagini
 | API (passando dal gateway) | http://localhost:8080/api/libri |
 | Swagger di `libri` | http://localhost:8081/swagger-ui.html |
 | Pannello di RabbitMQ | http://localhost:15672 |
+| Voci caricate in Chatterbox | http://127.0.0.1:5051/voci |
 | Health check gateway | http://localhost:8080/actuator/health |
 | Health check `libri` | http://localhost:8081/actuator/health |
 | Health check `voce` | http://localhost:8082/actuator/health |
@@ -202,11 +261,19 @@ Gli errori hanno sempre la stessa forma:
 { "status": 404, "message": "Pagina 9 del libro 5 non trovata", "dataErrore": "2026-11-10T09:30:00" }
 ```
 
+### Server interni della voce (chiamati solo da `voce`)
+
+| Server | Metodo e URL | Corpo | Risposta |
+|---|---|---|---|
+| Piper | `POST :5050/synthesize` | `{"text": "...", "length_scale": 1.1, "noise_scale": 0.5}` | `.wav` |
+| Chatterbox | `POST :5051/synthesize` | `{"text": "...", "voce": "giuseppe", "priorita": "lettore"}` (`priorita`: `lettore` o `anticipo`) | `.wav`; 404 voce sconosciuta, 500 frase non letta, 503 GPU occupata (solo `anticipo`) |
+| Chatterbox | `GET :5051/voci` | – | `{"voci": [...], "predefinita": "giuseppe"}` |
+
 ### Messaggi su RabbitMQ
 
 | Exchange | Routing key | Coda | Da → a | Contenuto |
 |---|---|---|---|---|
-| `eco.voce` (direct) | `prepara` | `voce.preparazione` | `libri` → `voce` | `{"libroId":5,"pagina":4,"testo":"Era una notte buia."}` |
+| `eco.voce` (direct) | `prepara` | `voce.preparazione` (durable, TTL 5 minuti) | `libri` → `voce` | `{"libroId":5,"pagina":4,"testo":"Era una notte buia."}` |
 
 ## Autrice
 
