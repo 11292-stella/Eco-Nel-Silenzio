@@ -1,7 +1,9 @@
 package it.econelsilenzio.voce.service;
 
+import it.econelsilenzio.voce.config.ChatterboxProperties;
 import it.econelsilenzio.voce.config.VoceProperties;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
@@ -19,6 +21,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -29,51 +32,105 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * Trasforma una frase in un file mp3 con la voce di Riccardo.
- *   1. Piper  → testo in .wav  (chiamata HTTP al server di Piper, sempre acceso)
- *   2. ffmpeg → abbassa la tonalita' e converte in .mp3 (programma esterno)
- * Gli mp3 restano salvati: la stessa frase non viene generata due volte (cache su disco).
+ * Trasforma una frase in un file mp3.
+ *   1. il motore della voce → testo in .wav (chiamata HTTP a un server sempre acceso):
+ *        - Chatterbox (voce clonata, es. Giuseppe), se attivo: prima scelta
+ *        - Piper (Riccardo): riserva, frase per frase, se Chatterbox e' spento o sbaglia (es. "3.")
+ *   2. ffmpeg → regola la tonalita' e converte in .mp3 (programma esterno)
+ * Due modi di chiedere:
+ *   - sintetizza(...)           il LETTORE: precedenza su Chatterbox, Riccardo come riserva
+ *   - sintetizzaInAnticipo(...) RabbitMQ:   bassa precedenza; se Chatterbox non ce la fa, si salta
+ * Gli mp3 restano salvati: la stessa frase con la stessa voce non viene generata due volte (cache su disco).
  * La data di ogni mp3 = l'ultima volta che e' stato usato: la pulizia cancella quelli non ascoltati da tempo.
- * Se la stessa frase e' GIA' in preparazione (es. RabbitMQ e il lettore insieme), chi arriva dopo
- * aspetta quella invece di generarla di nuovo ("single-flight").
+ * Se la stessa frase e' GIA' in preparazione, chi arriva dopo aspetta quella ("single-flight"),
+ * ma il lettore non aspetta mai un anticipo (potrebbe essere fermo in fila dietro di lui).
  */
 @Slf4j
 @Service
 public class SintesiService {
 
-    // Oltre questo tempo Piper o ffmpeg si considerano bloccati
+    // Oltre questo tempo il motore o ffmpeg si considerano bloccati
     private static final long TIMEOUT_SECONDI = 60;
 
-    // Chi aspetta una frase gia' in preparazione: al massimo Piper + ffmpeg
+    // Chi aspetta una frase gia' in preparazione: al massimo motore + ffmpeg
     private static final long ATTESA_MASSIMA_SECONDI = TIMEOUT_SECONDI * 2;
 
-    private final VoceProperties props;
-    private final RestClient piperClient;
+    // Le due corsie di Chatterbox (server.py) e del single-flight
+    private static final String LETTORE = "lettore";
+    private static final String ANTICIPO = "anticipo";
 
-    // Le frasi in preparazione ADESSO: nome dell'mp3 → la "promessa" del risultato.
+    // Per il costruttore "solo Riccardo"
+    private static final ChatterboxProperties CHATTERBOX_SPENTO =
+            new ChatterboxProperties(false, null, null, 1.0, 24000);
+
+    private final VoceProperties props;
+    private final ChatterboxProperties chatterbox;
+    private final RestClient client;
+
+    // Le frasi in preparazione ADESSO: "corsia:nome dell'mp3" → la "promessa" del risultato.
     // ConcurrentHashMap: ci lavorano insieme i thread delle richieste HTTP e quello di RabbitMQ
     private final Map<String, CompletableFuture<Path>> inPreparazione = new ConcurrentHashMap<>();
 
-    public SintesiService(VoceProperties props) {
-        this.props = props;
+    /**
+     * Un motore della voce: a chi chiedere il .wav e come passarlo a ffmpeg.
+     * parametri = cosa va nel JSON oltre al testo; impronta = cio' che distingue la voce nel nome dell'mp3.
+     */
+    private record Motore(String nome, String url, Map<String, Object> parametri, String impronta,
+                          double tonalita, int frequenza) {}
 
-        // Timeout: se il server di Piper e' spento lo sappiamo in 2 secondi, non restiamo appesi
+    // Quello che usa Spring: con due costruttori bisogna dirgli quale
+    @Autowired
+    public SintesiService(VoceProperties props, ChatterboxProperties chatterbox) {
+        this.props = props;
+        this.chatterbox = chatterbox;
+
+        // Timeout: se un server e' spento lo sappiamo in 2 secondi, non restiamo appesi
         SimpleClientHttpRequestFactory fabbrica = new SimpleClientHttpRequestFactory();
         fabbrica.setConnectTimeout(Duration.ofSeconds(2));
         fabbrica.setReadTimeout(Duration.ofSeconds(TIMEOUT_SECONDI));
 
-        this.piperClient = RestClient.builder()
+        this.client = RestClient.builder()
                 .requestFactory(fabbrica)
                 .build();
     }
 
+    // Solo Riccardo (Chatterbox spento): lo usano i test che non riguardano la voce clonata
+    public SintesiService(VoceProperties props) {
+        this(props, CHATTERBOX_SPENTO);
+    }
+
     /**
-     * Restituisce il percorso dell'mp3 della frase: lo genera solo se non esiste gia'
-     * e se nessun altro lo sta gia' generando.
+     * Il LETTORE: la frase che qualcuno sta ascoltando adesso.
+     * Prima con la voce clonata (se attiva, con precedenza), altrimenti, o se non ci riesce, con Riccardo.
      */
     public Path sintetizza(String testo) {
+        if (chatterbox.attivo()) {
+            try {
+                return sintetizzaCon(motoreChatterbox(LETTORE), testo, false);
+            } catch (SintesiException e) {
+                // Chatterbox spento, voce inesistente, frase che non sa leggere ("3.")...: tocca a Riccardo
+                log.info("Chatterbox non ha letto la frase, la legge Riccardo: {}", e.getMessage());
+            }
+        }
+        return sintetizzaCon(motorePiper(), testo, false);
+    }
+
+    /**
+     * RabbitMQ: una frase preparata in ANTICIPO. Bassa precedenza su Chatterbox.
+     * Se Chatterbox non ce la fa (GPU occupata dal lettore, spento...) NON si ripiega su Riccardo:
+     * Riccardo ci mette 200 ms, prepararlo prima non serve. Con Chatterbox spento nei properties si prepara Riccardo.
+     */
+    public Path sintetizzaInAnticipo(String testo) {
+        if (chatterbox.attivo()) {
+            return sintetizzaCon(motoreChatterbox(ANTICIPO), testo, true);
+        }
+        return sintetizzaCon(motorePiper(), testo, true);
+    }
+
+    // Cache + single-flight a due corsie + generazione, con un motore preciso
+    private Path sintetizzaCon(Motore motore, String testo, boolean anticipo) {
         Path cartella = Path.of(props.audio().cartella());
-        String nome = nomeFile(testo) + ".mp3";
+        String nome = nomeFile(motore, testo) + ".mp3";
         Path mp3 = cartella.resolve(nome);
 
         // 1. gia' pronto: cache
@@ -83,9 +140,20 @@ public class SintesiService {
             return mp3;
         }
 
-        // 2. qualcuno lo sta gia' preparando? putIfAbsent e' atomico: uno solo "vince"
+        // 2a. un anticipo che trova il LETTORE gia' al lavoro sulla stessa frase: aspetta lui
+        if (anticipo) {
+            CompletableFuture<Path> lettoreInCorso = inPreparazione.get(LETTORE + ":" + nome);
+            if (lettoreInCorso != null) {
+                log.debug("Il lettore sta gia' preparando la frase, l'anticipo aspetta lui: {}", nome);
+                return aspettaChiGiaGenera(lettoreInCorso);
+            }
+        }
+
+        // 2b. qualcuno della STESSA corsia la sta gia' preparando? putIfAbsent e' atomico: uno solo "vince".
+        //     Il lettore non guarda la corsia degli anticipi: un anticipo potrebbe essere fermo in fila dietro di lui
+        String chiave = (anticipo ? ANTICIPO : LETTORE) + ":" + nome;
         CompletableFuture<Path> mia = new CompletableFuture<>();
-        CompletableFuture<Path> giaInCorso = inPreparazione.putIfAbsent(nome, mia);
+        CompletableFuture<Path> giaInCorso = inPreparazione.putIfAbsent(chiave, mia);
         if (giaInCorso != null) {
             log.info("Frase gia' in preparazione, aspetto quella: {}", nome);
             return aspettaChiGiaGenera(giaInCorso);
@@ -93,25 +161,25 @@ public class SintesiService {
 
         // 3. tocca a noi: generiamo e manteniamo la promessa (con l'mp3 o con l'errore)
         try {
-            Path pronto = generaSeManca(testo, cartella, mp3);
+            Path pronto = generaSeManca(motore, testo, cartella, mp3);
             mia.complete(pronto);
             return pronto;
         } catch (RuntimeException e) {
             mia.completeExceptionally(e);                 // chi aspettava riceve lo stesso errore
             throw e;
         } finally {
-            inPreparazione.remove(nome, mia);             // toglie SOLO la nostra promessa
+            inPreparazione.remove(chiave, mia);           // toglie SOLO la nostra promessa
         }
     }
 
-    // Chi arriva dopo aspetta il lavoro dell'altro, senza chiamare Piper
+    // Chi arriva dopo aspetta il lavoro dell'altro, senza chiamare il motore
     private Path aspettaChiGiaGenera(CompletableFuture<Path> giaInCorso) {
         try {
             Path pronto = giaInCorso.get(ATTESA_MASSIMA_SECONDI, TimeUnit.SECONDS);
             segnaComeUsato(pronto);
             return pronto;
         } catch (ExecutionException e) {
-            // la generazione dell'altro e' fallita (es. Piper spento): stesso esito anche per noi
+            // la generazione dell'altro e' fallita: stesso esito anche per noi
             throw new SintesiException("Impossibile generare l'audio: " + e.getCause().getMessage(), e.getCause());
         } catch (TimeoutException e) {
             throw new SintesiException("L'audio non e' stato pronto in " + ATTESA_MASSIMA_SECONDI + " secondi", e);
@@ -121,7 +189,7 @@ public class SintesiService {
         }
     }
 
-    private Path generaSeManca(String testo, Path cartella, Path mp3) {
+    private Path generaSeManca(Motore motore, String testo, Path cartella, Path mp3) {
         try {
             Files.createDirectories(cartella);
 
@@ -132,21 +200,22 @@ public class SintesiService {
             }
 
             // File temporanei con nome unico: due richieste insieme non si pestano i piedi
+            // (i prefissi "piper-" e "voce-" li riconosce la pulizia, anche per Chatterbox)
             Path wav = Files.createTempFile(cartella, "piper-", ".wav");
             Path mp3Temp = Files.createTempFile(cartella, "voce-", ".mp3");
             try {
                 long inizio = System.currentTimeMillis();
-                generaWav(testo, wav);
-                long dopoPiper = System.currentTimeMillis();
-                convertiInMp3(wav, mp3Temp);
+                generaWav(motore, testo, wav);
+                long dopoMotore = System.currentTimeMillis();
+                convertiInMp3(motore, wav, mp3Temp);
                 long fine = System.currentTimeMillis();
 
                 // Solo alla fine diventa il file "vero": nessuno legge mai un mp3 a meta'
                 Files.move(mp3Temp, mp3, StandardCopyOption.REPLACE_EXISTING);
 
-                // Tempi separati: cosi' sappiamo quanto pesa Piper e quanto ffmpeg
-                log.info("Audio generato in {} ms (Piper {} ms, ffmpeg {} ms, {} caratteri): {}",
-                        fine - inizio, dopoPiper - inizio, fine - dopoPiper,
+                // Tempi separati: cosi' sappiamo quanto pesa il motore e quanto ffmpeg
+                log.info("Audio generato in {} ms ({} {} ms, ffmpeg {} ms, {} caratteri): {}",
+                        fine - inizio, motore.nome(), dopoMotore - inizio, fine - dopoMotore,
                         testo.length(), mp3.getFileName());
                 return mp3;
             } finally {
@@ -169,46 +238,73 @@ public class SintesiService {
         }
     }
 
-    // --- 1. Piper: testo → wav, con una chiamata al suo server HTTP ---
-    private void generaWav(String testo, Path wav) throws IOException {
-        VoceProperties.Piper piper = props.piper();
+    // --- I due motori ---
 
-        // Lo stesso JSON che abbiamo provato da PowerShell
-        Map<String, Object> richiesta = Map.of(
-                "text", testo,
-                "length_scale", piper.lengthScale(),
-                "noise_scale", piper.noiseScale()
-        );
+    private Motore motorePiper() {
+        VoceProperties.Piper piper = props.piper();
+        VoceProperties.Ffmpeg ffmpeg = props.ffmpeg();
+        return new Motore(
+                "Piper",
+                piper.url(),
+                Map.of("length_scale", piper.lengthScale(), "noise_scale", piper.noiseScale()),
+                piper + "|" + ffmpeg,                     // come prima: la cache di Riccardo resta valida
+                ffmpeg.tonalita(),
+                ffmpeg.frequenza());
+    }
+
+    // priorita' = la corsia nel server di Chatterbox ("lettore" o "anticipo"). Non entra nell'impronta:
+    // la stessa frase preparata in anticipo e' lo stesso mp3 che poi chiede il lettore
+    private Motore motoreChatterbox(String priorita) {
+        String voce = chatterbox.voce();
+        Map<String, Object> parametri = new HashMap<>();
+        parametri.put("priorita", priorita);
+        if (voce != null && !voce.isBlank()) {
+            parametri.put("voce", voce);                  // senza "voce" il server usa quella con cui e' partito
+        }
+        return new Motore(
+                "Chatterbox",
+                chatterbox.url(),
+                Map.copyOf(parametri),
+                "chatterbox|" + voce + "|" + chatterbox.tonalita() + "|" + chatterbox.frequenza(),
+                chatterbox.tonalita(),
+                chatterbox.frequenza());
+    }
+
+    // --- 1. Il motore: testo → wav, con una chiamata al suo server HTTP ---
+    private void generaWav(Motore motore, String testo, Path wav) throws IOException {
+        // Lo stesso JSON provato da PowerShell: "text" + i parametri del motore
+        Map<String, Object> richiesta = new HashMap<>(motore.parametri());
+        richiesta.put("text", testo);
 
         byte[] audio;
         try {
-            audio = piperClient.post()
-                    .uri(piper.url())
+            audio = client.post()
+                    .uri(motore.url())
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(richiesta)                      // la Map diventa JSON (UTF-8: accenti e «» ok)
                     .retrieve()
                     .body(byte[].class);                  // la risposta e' il file .wav
         } catch (RestClientException e) {
-            // Server spento, errore di Piper, timeout... → 503, il frontend passa alla voce del browser
-            log.error("Il server di Piper non risponde su {}: {}", piper.url(), e.getMessage());
-            throw new SintesiException("Il server di Piper non e' disponibile", e);
+            // Server spento, errore, timeout, GPU occupata (503 per un anticipo)...
+            log.warn("Il server di {} non risponde su {}: {}", motore.nome(), motore.url(), e.getMessage());
+            throw new SintesiException("Il server di " + motore.nome() + " non e' disponibile", e);
         }
 
         if (audio == null || audio.length == 0) {
-            throw new SintesiException("Piper ha restituito un audio vuoto");
+            throw new SintesiException(motore.nome() + " ha restituito un audio vuoto");
         }
         Files.write(wav, audio);
     }
 
-    // --- 2. ffmpeg: wav → mp3, con la voce piu' bassa ---
-    private void convertiInMp3(Path wav, Path mp3) throws IOException {
-        VoceProperties.Ffmpeg ffmpeg = props.ffmpeg();
-        // es. 16000 * 0.92 = 14720: l'audio "suona" piu' lento, quindi piu' basso
-        long frequenzaAbbassata = Math.round(ffmpeg.frequenza() * ffmpeg.tonalita());
-        String filtro = "asetrate=" + frequenzaAbbassata + ",aresample=" + ffmpeg.frequenza();
+    // --- 2. ffmpeg: wav → mp3, con la tonalita' del motore ---
+    private void convertiInMp3(Motore motore, Path wav, Path mp3) throws IOException {
+        // es. Riccardo 16000 * 0.92 = 14720: l'audio "suona" piu' lento, quindi piu' basso
+        // Chatterbox 24000 * 1.0 = 24000: nessun cambiamento
+        long frequenzaCambiata = Math.round(motore.frequenza() * motore.tonalita());
+        String filtro = "asetrate=" + frequenzaCambiata + ",aresample=" + motore.frequenza();
 
         List<String> comando = List.of(
-                ffmpeg.comando(), "-y", "-loglevel", "error",
+                props.ffmpeg().comando(), "-y", "-loglevel", "error",
                 "-i", wav.toString(),
                 "-af", filtro,
                 "-codec:a", "libmp3lame", "-q:a", "4",   // mp3 di buona qualita', leggero
@@ -238,11 +334,16 @@ public class SintesiService {
         }
     }
 
-    // Il nome del file: un'impronta (SHA-256) del testo e delle impostazioni della voce.
-    // Stessa frase + stessa voce = stesso nome. Se cambi tonalita', i file si rigenerano.
+    // Il nome dell'mp3 con la voce di Riccardo.
     // Non e' private: il test della cache lo usa per sapere come si chiamera' l'mp3
     String nomeFile(String testo) {
-        String chiave = testo + "|" + props.piper() + "|" + props.ffmpeg();
+        return nomeFile(motorePiper(), testo);
+    }
+
+    // Il nome del file: un'impronta (SHA-256) del testo e della voce.
+    // Stessa frase + stessa voce = stesso nome. Voce diversa (o tonalita' diversa) = file diverso.
+    private String nomeFile(Motore motore, String testo) {
+        String chiave = testo + "|" + motore.impronta();
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(chiave.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(hash, 0, 16);   // 32 caratteri bastano

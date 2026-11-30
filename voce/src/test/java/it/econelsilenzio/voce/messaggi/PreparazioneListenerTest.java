@@ -35,11 +35,12 @@ class PreparazioneListenerTest {
     private PreparazioneListener listener;     // creato da Mockito con il service finto
 
     @Test
-    @DisplayName("Una frase dalla coda → SintesiService prepara il suo audio")
+    @DisplayName("Una frase dalla coda → preparata IN ANTICIPO (bassa precedenza), mai come lettore")
     void preparaLaFrase() {
         listener.prepara(new FraseDaPreparare(5L, 4, "Era una notte buia."));
 
-        verify(sintesiService).sintetizza("Era una notte buia.");
+        verify(sintesiService).sintetizzaInAnticipo("Era una notte buia.");
+        verify(sintesiService, never()).sintetizza(anyString());   // la corsia del lettore non si tocca
     }
 
     @Test
@@ -47,13 +48,13 @@ class PreparazioneListenerTest {
     void testoSenzaSpazi() {
         listener.prepara(new FraseDaPreparare(5L, 4, "   Era buio.  "));
 
-        verify(sintesiService).sintetizza("Era buio.");
+        verify(sintesiService).sintetizzaInAnticipo("Era buio.");
     }
 
     @ParameterizedTest(name = "testo [{0}] → scartato")
     @NullAndEmptySource
     @ValueSource(strings = {"   ", "\t\n"})
-    @DisplayName("Testo mancante, vuoto o di soli spazi → scartato, Piper non viene chiamato")
+    @DisplayName("Testo mancante, vuoto o di soli spazi → scartato, la voce non viene chiamata")
     void testoVuotoScartato(String testo) {
         listener.prepara(new FraseDaPreparare(5L, 4, testo));
 
@@ -75,19 +76,19 @@ class PreparazioneListenerTest {
 
         listener.prepara(new FraseDaPreparare(5L, 4, testo));
 
-        verify(sintesiService).sintetizza(testo);
+        verify(sintesiService).sintetizzaInAnticipo(testo);
     }
 
     @Test
-    @DisplayName("Piper spento → nessuna eccezione: il messaggio viene confermato e non torna in coda")
-    void piperSpento() {
-        when(sintesiService.sintetizza(anyString()))
-                .thenThrow(new SintesiException("Il server di Piper non e' disponibile"));
+    @DisplayName("Voce non disponibile (GPU occupata dal lettore, server spenti) → nessuna eccezione: il messaggio viene confermato")
+    void voceNonDisponibile() {
+        when(sintesiService.sintetizzaInAnticipo(anyString()))
+                .thenThrow(new SintesiException("Il server di Chatterbox non e' disponibile"));
 
         // se l'eccezione uscisse dal metodo, Spring non manderebbe l'ack
         assertThatCode(() -> listener.prepara(new FraseDaPreparare(5L, 4, "Era buio.")))
                 .doesNotThrowAnyException();
 
-        verify(sintesiService).sintetizza("Era buio.");
+        verify(sintesiService).sintetizzaInAnticipo("Era buio.");
     }
 }

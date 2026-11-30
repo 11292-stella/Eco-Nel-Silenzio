@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
  * Legge dalla coda le frasi mandate da libri e ne prepara l'audio in anticipo.
  * L'mp3 finisce nella stessa cache di GET /api/voce/sintesi: quando il lettore
  * arriva a quella frase, l'audio e' gia' pronto.
+ * Chiede con BASSA precedenza (sintetizzaInAnticipo): le frasi che il lettore ascolta adesso passano davanti.
  */
 @Slf4j
 @Component
@@ -39,10 +40,10 @@ public class PreparazioneListener {
 
         try {
             log.debug("Preparo libro {}, pagina {}: {}", frase.libroId(), frase.pagina(), testo);
-            sintesiService.sintetizza(testo);         // gia' in cache → non chiama Piper
+            sintesiService.sintetizzaInAnticipo(testo);   // corsia "anticipo": il lettore passa davanti
         } catch (SintesiException e) {
-            // Piper spento o ffmpeg in errore: la frase si generera' al momento della lettura
-            log.warn("Preparazione non riuscita (libro {}, pagina {}): {}",
+            // GPU occupata dal lettore, Chatterbox o Piper spenti...: la frase si generera' al momento della lettura
+            log.info("Preparazione saltata (libro {}, pagina {}): {}",
                     frase.libroId(), frase.pagina(), e.getMessage());
         }
     }
