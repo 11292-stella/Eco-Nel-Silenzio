@@ -130,14 +130,24 @@ public class SintesiService {
         return sintetizzaCon(motorePiper(), testo, false);
     }
 
-    /**
-     * RabbitMQ: una frase preparata in ANTICIPO, con la voce di application.properties. Bassa precedenza su Chatterbox.
-     * Se Chatterbox non ce la fa (GPU occupata dal lettore, spento...) NON si ripiega su Riccardo:
-     * Riccardo ci mette 200 ms, prepararlo prima non serve. Con Chatterbox spento nei properties si prepara Riccardo.
-     */
+    /** RabbitMQ: una frase in ANTICIPO con la voce di application.properties (i messaggi senza "voce"). */
     public Path sintetizzaInAnticipo(String testo) {
-        if (chatterbox.attivo()) {
-            return sintetizzaCon(motoreChatterbox(ANTICIPO, chatterbox.voce()), testo, true);
+        return sintetizzaInAnticipo(testo, null);
+    }
+
+    /**
+     * RabbitMQ: una frase preparata in ANTICIPO, con la voce che il lettore sta ascoltando. Bassa precedenza su Chatterbox.
+     * voce = "riccardo" → Piper; un altro nome → quella voce di Chatterbox; null o vuota → quella di application.properties.
+     * Se Chatterbox non ce la fa (GPU occupata dal lettore, spento...) NON si ripiega su Riccardo:
+     * Riccardo ci mette 200 ms, prepararlo prima non serve. Con Chatterbox spento nei properties si prepara Riccardo
+     * (e' lui che leggera' la frase). Il nome arriva gia' controllato ([a-z0-9_-]).
+     */
+    public Path sintetizzaInAnticipo(String testo, String voce) {
+        boolean sceltoRiccardo = RICCARDO.equals(voce);
+
+        if (chatterbox.attivo() && !sceltoRiccardo) {
+            String voceChatterbox = (voce == null || voce.isBlank()) ? chatterbox.voce() : voce;
+            return sintetizzaCon(motoreChatterbox(ANTICIPO, voceChatterbox), testo, true);
         }
         return sintetizzaCon(motorePiper(), testo, true);
     }

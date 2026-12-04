@@ -408,6 +408,48 @@ class SintesiServiceTest {
     }
 
     @Test
+    @DisplayName("anticipo senza voce (messaggio vecchio) → la voce dei properties, con bassa precedenza")
+    void anticipoSenzaVoceUsaQuellaDeiProperties() {
+        statoChatterbox = 503;
+
+        assertThatThrownBy(() -> serviceConChatterbox(urlChatterbox).sintetizzaInAnticipo("Ciao.", null))
+                .isInstanceOf(SintesiException.class);
+
+        assertThat(corpoChatterbox)
+                .contains("\"voce\":\"giuseppe\"")
+                .contains("\"priorita\":\"anticipo\"");
+        assertThat(chiamate.get()).isZero();
+    }
+
+    @Test
+    @DisplayName("anticipo con la voce scelta (stella) → arriva a Chatterbox al posto di quella dei properties, Riccardo NON viene chiamato")
+    void anticipoConVoceScelta() {
+        statoChatterbox = 503;
+
+        assertThatThrownBy(() -> serviceConChatterbox(urlChatterbox).sintetizzaInAnticipo("Ciao.", "stella"))
+                .isInstanceOf(SintesiException.class);
+
+        assertThat(corpoChatterbox)
+                .contains("\"voce\":\"stella\"")
+                .contains("\"priorita\":\"anticipo\"")
+                .doesNotContain("giuseppe");
+        assertThat(chiamateChatterbox.get()).isEqualTo(1);
+        assertThat(chiamate.get()).isZero();                       // niente Riccardo come riserva per un anticipo
+    }
+
+    @Test
+    @DisplayName("anticipo con \"riccardo\" → lo prepara Piper, Chatterbox non viene chiamato")
+    void anticipoConRiccardoUsaPiper() {
+        piperInErrore500();                        // basta contare le chiamate, niente ffmpeg
+
+        assertThatThrownBy(() -> serviceConChatterbox(urlChatterbox).sintetizzaInAnticipo("Ciao.", "riccardo"))
+                .isInstanceOf(SintesiException.class);
+
+        assertThat(chiamateChatterbox.get()).isZero();
+        assertThat(chiamate.get()).isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("il lettore NON aspetta un anticipo della stessa frase: chiede lui a Chatterbox (che gli da' la precedenza)")
     void lettoreNonAspettaUnAnticipo() throws Exception {
         statoChatterbox = 500;
