@@ -2,6 +2,12 @@ import { useEffect, useState } from 'react'
 import { elencoVoci } from '../api/voce'
 import '../styles/SelettoreVoce.css'
 
+// Chatterbox ci mette fino a 2 minuti a caricare il modello: finche' c'e' solo Riccardo
+// si richiede l'elenco ogni 30 s, per al massimo 10 minuti
+// (online, senza GPU, Chatterbox non c'e' proprio: inutile insistere per sempre)
+const RIPROVA_OGNI_MS = 30_000
+const MAX_TENTATIVI = 20
+
 /**
  * Le etichette delle voci, nella plancia: [Riccardo] [Giuseppe] [Stella]
  * Le voci arrivano dal servizio voce (GET /api/voce/voci): Riccardo c'e' sempre,
@@ -13,13 +19,37 @@ import '../styles/SelettoreVoce.css'
 export default function SelettoreVoce({ voceScelta, onCambia }) {
   const [elenco, setElenco] = useState({ voci: [], predefinita: null })
 
-  // L'elenco si carica una volta sola, quando si apre il libro
+  // L'elenco si carica quando si apre il libro; se le voci clonate non ci sono ancora, si riprova da solo
   useEffect(() => {
     let attivo = true
-    elencoVoci()
-      .then((dati) => { if (attivo) setElenco(dati) })
-      .catch((err) => console.warn('Voci non disponibili:', err.message))
-    return () => { attivo = false }
+    let timer = null
+    let tentativi = 0
+
+    function carica() {
+      tentativi++
+      elencoVoci()
+        .then((dati) => {
+          if (!attivo) return
+          setElenco(dati)
+          if (!dati.voci.some((v) => v.clonata)) riprova()   // solo Riccardo: Chatterbox spento o ancora in caricamento
+        })
+        .catch((err) => {
+          if (!attivo) return
+          console.warn('Voci non disponibili:', err.message)
+          riprova()
+        })
+    }
+
+    function riprova() {
+      if (tentativi < MAX_TENTATIVI) timer = setTimeout(carica, RIPROVA_OGNI_MS)
+    }
+
+    carica()
+    // uscendo dal libro: niente piu' tentativi e niente setElenco su un componente che non c'e' piu'
+    return () => {
+      attivo = false
+      clearTimeout(timer)
+    }
   }, [])
 
   if (elenco.voci.length < 2) return null
