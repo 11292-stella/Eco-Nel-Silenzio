@@ -29,13 +29,14 @@ public class PreparazioneAudioService {
     private final PreparazioneProperties props;
 
     /**
-     * Manda in coda le frasi delle pagine dopo "numero".
+     * Manda in coda le frasi delle pagine dopo "numero", con la voce che il lettore sta ascoltando
+     * (null = decide voce): cosi' la pagina dopo e' pronta proprio con quella voce.
      * Gira in un altro thread (@Async): la GET della pagina risponde subito, senza aspettare.
      * Non lancia mai eccezioni: la preparazione e' un "di piu'", la lettura funziona anche senza.
      */
     @Async
     @Transactional(readOnly = true)   // frasi e' LAZY: si leggono solo dentro la transazione
-    public void preparaDopo(Long libroId, int numero) {
+    public void preparaDopo(Long libroId, int numero, String voce) {
         int inviate = 0;
         try {
             for (int n = numero + 1; n <= numero + props.pagineAvanti(); n++) {
@@ -48,11 +49,12 @@ public class PreparazioneAudioService {
                     rabbitTemplate.convertAndSend(
                             props.exchange(),                 // "eco.voce"
                             props.routingKey(),               // "prepara"
-                            new FraseDaPreparare(libroId, n, frase.getTesto()));
+                            new FraseDaPreparare(libroId, n, frase.getTesto(), voce));
                     inviate++;
                 }
             }
-            log.info("Libro {}, aperta pagina {}: {} frasi mandate in coda per voce", libroId, numero, inviate);
+            log.info("Libro {}, aperta pagina {}: {} frasi mandate in coda per voce (voce scelta: {})",
+                    libroId, numero, inviate, voce);
         } catch (AmqpException e) {
             // RabbitMQ spento o irraggiungibile: si legge lo stesso, l'audio si genera al momento
             log.warn("Preparazione in anticipo non riuscita (libro {}, pagina {}): {}",

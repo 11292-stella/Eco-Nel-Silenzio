@@ -56,7 +56,7 @@ public class LibroController {
     @GetMapping("/{id}/pagine/{numero}")
     public PaginaDto pagina(@PathVariable Long id, @PathVariable int numero) {
         PaginaDto pagina = libroService.pagina(id, numero);      // 404 se non esiste: si ferma qui
-        preparazioneAudioService.preparaDopo(id, numero);         // @Async: non aspetta
+        preparazioneAudioService.preparaDopo(id, numero, null);   // @Async: non aspetta
         return pagina;
     }
 

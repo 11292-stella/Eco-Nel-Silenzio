@@ -98,7 +98,7 @@ class LibroControllerTest {
                 .andExpect(jsonPath("$.frasi[1].testo").value("Il sig. Rossi tornò a casa!"));
 
         // Fase 3: aperta la pagina 3, si chiede di preparare l'audio delle successive
-        verify(preparazioneAudioService).preparaDopo(1L, 3);
+        verify(preparazioneAudioService).preparaDopo(1L, 3, null);
     }
 
     @Test

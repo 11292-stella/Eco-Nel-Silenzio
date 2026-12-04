@@ -51,13 +51,13 @@ class PreparazioneAudioServiceTest {
         when(paginaRepository.findByLibroIdAndNumero(5L, 4))
                 .thenReturn(Optional.of(pagina(4, "Era buio.", "Pioveva sul porto.")));
 
-        service(1).preparaDopo(5L, 3);
+        service(1).preparaDopo(5L, 3, null);
 
         ArgumentCaptor<Object> messaggi = ArgumentCaptor.forClass(Object.class);
         verify(rabbitTemplate, times(2)).convertAndSend(eq(EXCHANGE), eq(ROUTING_KEY), messaggi.capture());
         assertThat(messaggi.getAllValues()).containsExactly(
-                new FraseDaPreparare(5L, 4, "Era buio."),
-                new FraseDaPreparare(5L, 4, "Pioveva sul porto."));
+                new FraseDaPreparare(5L, 4, "Era buio.", null),
+                new FraseDaPreparare(5L, 4, "Pioveva sul porto.", null));
 
         // con pagineAvanti = 1 la pagina 5 non si cerca nemmeno
         verify(paginaRepository, never()).findByLibroIdAndNumero(5L, 5);
@@ -71,14 +71,14 @@ class PreparazioneAudioServiceTest {
         when(paginaRepository.findByLibroIdAndNumero(5L, 5))
                 .thenReturn(Optional.of(pagina(5, "Tre.")));
 
-        service(2).preparaDopo(5L, 3);
+        service(2).preparaDopo(5L, 3, null);
 
         ArgumentCaptor<Object> messaggi = ArgumentCaptor.forClass(Object.class);
         verify(rabbitTemplate, times(3)).convertAndSend(eq(EXCHANGE), eq(ROUTING_KEY), messaggi.capture());
         assertThat(messaggi.getAllValues()).containsExactly(
-                new FraseDaPreparare(5L, 4, "Uno."),
-                new FraseDaPreparare(5L, 4, "Due."),
-                new FraseDaPreparare(5L, 5, "Tre."));
+                new FraseDaPreparare(5L, 4, "Uno.", null),
+                new FraseDaPreparare(5L, 4, "Due.", null),
+                new FraseDaPreparare(5L, 5, "Tre.", null));
     }
 
     @Test
@@ -86,7 +86,7 @@ class PreparazioneAudioServiceTest {
     void fineDelLibro() {
         when(paginaRepository.findByLibroIdAndNumero(5L, 13)).thenReturn(Optional.empty());
 
-        assertThatCode(() -> service(1).preparaDopo(5L, 12)).doesNotThrowAnyException();
+        assertThatCode(() -> service(1).preparaDopo(5L, 12, null)).doesNotThrowAnyException();
 
         verifyNoInteractions(rabbitTemplate);
     }
@@ -98,9 +98,9 @@ class PreparazioneAudioServiceTest {
                 .thenReturn(Optional.of(pagina(12, "Fine.")));
         when(paginaRepository.findByLibroIdAndNumero(5L, 13)).thenReturn(Optional.empty());
 
-        service(3).preparaDopo(5L, 11);
+        service(3).preparaDopo(5L, 11, null);
 
-        verify(rabbitTemplate, times(1)).convertAndSend(EXCHANGE, ROUTING_KEY, new FraseDaPreparare(5L, 12, "Fine."));
+        verify(rabbitTemplate, times(1)).convertAndSend(EXCHANGE, ROUTING_KEY, new FraseDaPreparare(5L, 12, "Fine.", null));
         // dopo la 13 che manca, la 14 non si cerca
         verify(paginaRepository, never()).findByLibroIdAndNumero(5L, 14);
     }
@@ -114,10 +114,25 @@ class PreparazioneAudioServiceTest {
                 .when(rabbitTemplate).convertAndSend(anyString(), anyString(), any(Object.class));
 
         // la lettura non deve mai cadere per colpa della preparazione
-        assertThatCode(() -> service(1).preparaDopo(5L, 3)).doesNotThrowAnyException();
+        assertThatCode(() -> service(1).preparaDopo(5L, 3, null)).doesNotThrowAnyException();
 
         // un solo tentativo: non aspetta il timeout di connessione per ogni frase
         verify(rabbitTemplate, times(1)).convertAndSend(anyString(), anyString(), any(Object.class));
+    }
+
+    @Test
+    @DisplayName("Voce scelta dal lettore (stella) → in ogni messaggio c'e' la voce stella")
+    void voceSceltaInOgniMessaggio() {
+        when(paginaRepository.findByLibroIdAndNumero(5L, 4))
+                .thenReturn(Optional.of(pagina(4, "Era buio.", "Pioveva sul porto.")));
+
+        service(1).preparaDopo(5L, 3, "stella");
+
+        ArgumentCaptor<Object> messaggi = ArgumentCaptor.forClass(Object.class);
+        verify(rabbitTemplate, times(2)).convertAndSend(eq(EXCHANGE), eq(ROUTING_KEY), messaggi.capture());
+        assertThat(messaggi.getAllValues()).containsExactly(
+                new FraseDaPreparare(5L, 4, "Era buio.", "stella"),
+                new FraseDaPreparare(5L, 4, "Pioveva sul porto.", "stella"));
     }
 
     // --- utilità ---
