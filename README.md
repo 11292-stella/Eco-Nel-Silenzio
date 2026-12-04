@@ -23,9 +23,9 @@ Carichi un PDF (un racconto, un libro) e l'applicazione lo mostra come un **libr
       porta 8081         porta 8082           porta 8083
           │                  │ HTTP
           │        ┌─────────┴──────────┐
-          │   Chatterbox (GPU)     server di Piper                  porte 5051 / 5050
-          │   voce clonata,        (Docker, voce italiana)
-          │   prima scelta         riserva
+          │   Chatterbox           server di Piper                  porte 5051 / 5050
+          │   (Docker, GPU)        (Docker, voce italiana)
+          │   voce clonata         riserva
           │                  ▲
           └──▶ RabbitMQ ─────┘                                      porta 5672
            (frasi da preparare in anticipo)
@@ -40,10 +40,10 @@ Il codice è organizzato in un **monorepo**: un repository, una cartella per ser
 | `gateway` | unico punto di ingresso, instrada `/api/libri/**`, `/api/voce/**` e `/api/immagini/**` | 8080 | ✅ |
 | `libri` | riceve il PDF, estrae il testo (PDFBox), toglie intestazioni e piè di pagina ripetuti, lo divide in pagine e frasi (gestisce abbreviazioni, iniziali, dialoghi). Quando si apre una pagina, manda su **RabbitMQ** le frasi della pagina successiva | 8081 | ✅ |
 | `voce` | trasforma una frase in mp3: **voce clonata** con Chatterbox (se attivo) o voce sintetica con **Piper**, poi **ffmpeg**; cache su disco. Legge da **RabbitMQ** le frasi da preparare in anticipo | 8082 | ✅ |
-| Chatterbox (`voce/chatterbox`) | server Python sulla GPU che legge con una **voce clonata** da un breve campione | 5051 | ✅ (facoltativo, solo in locale) |
+| Chatterbox (`voce/chatterbox`) | server Python in Docker, sulla **GPU**, che legge con una **voce clonata** da un breve campione | 5051 | ✅ (facoltativo, solo in locale) |
 | Piper (`voce/piper`) | server di sintesi vocale in Docker, voce italiana maschile | 5050 | ✅ |
 | `immagini` | catalogo delle atmosfere: una cartella per tema con le immagini e un `tema.json`, nessun database | 8083 | ✅ |
-| `frontend` | libreria con caricamento ed eliminazione dei PDF, pagina di lettura a libro aperto con voce narrante, plancia dei comandi e selettore dell'atmosfera | 5173 | ✅ |
+| `frontend` | libreria con caricamento ed eliminazione dei PDF, pagina di lettura a libro aperto con voce narrante, plancia dei comandi con la scelta della voce e dell'atmosfera | 5173 | ✅ |
 | RabbitMQ | coda delle frasi da preparare in anticipo (`libri` → `voce`) | 5672 | ✅ |
 | `assistente` | suggerisce l'atmosfera del libro con Ollama (in locale) | – | ⏳ |
 
@@ -121,7 +121,7 @@ Il progetto segue la **piramide dei test**. I test nascono **insieme** al codice
 | Servizio | Test | Dettaglio |
 |---|---|---|
 | `libri` | **40** | 23 unit, 6 di integrazione (PostgreSQL in Testcontainers), 10 di controller, 1 di avvio |
-| `voce` | **42** | 6 di controller; 16 della sintesi con un **server finto** che fa sia Piper sia Chatterbox (cache, errori, riserva su Riccardo, richieste contemporanee, le due corsie lettore/anticipo); 6 della pulizia della cache; 9 del listener RabbitMQ; 1 della coda con TTL; 3 di integrazione con **RabbitMQ in Testcontainers**; 1 di avvio. I test che usano ffmpeg vengono saltati se ffmpeg non è installato |
+| `voce` | **61** | 15 di controller (sintesi con la scelta della voce, elenco delle voci); 19 della sintesi con un **server finto** che fa sia Piper sia Chatterbox (cache, errori, riserva su Riccardo, voce scelta, richieste contemporanee, le due corsie lettore/anticipo); 7 dell'elenco delle voci (Chatterbox spento, in errore o con nomi non ammessi → solo Riccardo); 6 della pulizia della cache; 9 del listener RabbitMQ; 1 della coda con TTL; 3 di integrazione con **RabbitMQ in Testcontainers**; 1 di avvio. I test che usano ffmpeg vengono saltati se ffmpeg non è installato |
 | `immagini` | **35** | 22 del catalogo (compreso il path traversal), 12 di controller, 1 di avvio |
 
 Le richieste contemporanee si provano in modo deterministico: il server finto **trattiene la risposta** finché il test non dà il via (`CountDownLatch`), così due richieste si sovrappongono davvero.
@@ -133,7 +133,7 @@ Requisiti:
 - **Docker Desktop** avviato
 - **Node.js 20.19+** (per il frontend)
 - **ffmpeg** nel PATH (per il servizio `voce`; su Windows: `winget install Gyan.FFmpeg`)
-- solo per la voce clonata (facoltativa): una **GPU NVIDIA** con almeno 4 GB e **Python 3.11**
+- solo per la voce clonata (facoltativa): una **GPU NVIDIA** con almeno 4 GB e Docker Desktop che la vede (su Windows tramite WSL2, vedi il passo 5)
 
 **1. Server di Piper e RabbitMQ** (una volta sola: poi ripartono da soli con Docker Desktop)
 
@@ -187,39 +187,41 @@ In sviluppo il frontend chiama solo `/api/...`: il proxy di Vite inoltra le rich
 
 Senza questo passo l'applicazione funziona lo stesso: legge Riccardo (Piper).
 
-*Una volta sola*: ambiente Python con Chatterbox e PyTorch per la GPU (Windows, PowerShell).
+*Prima di tutto*: Docker deve vedere la GPU. Se questo comando mostra la tabella con la scheda NVIDIA, si può proseguire:
 
 ```powershell
-cd voce/chatterbox
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install chatterbox-tts flask
-# Chatterbox installa torch per la CPU: si sostituisce con la STESSA versione per CUDA 12.4
-pip install --force-reinstall --no-deps torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124
-python -c "import torch; print('GPU:', torch.cuda.is_available())"     # deve dire True
+docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
 ```
 
-Il modello di Chatterbox (circa 3 GB) si scarica **da solo** al primo avvio.
-
-*I campioni di voce*: un file per voce in `voce/chatterbox/campioni/`, con il nome della voce (minuscole, senza spazi né accenti: `giuseppe.wav`). Servono 10-20 secondi di lettura naturale, in una stanza silenziosa. Per convertire una registrazione del telefono (taglia il silenzio iniziale, uniforma il volume, WAV mono a 24 kHz):
+*I campioni di voce*: un file per voce in `voce/chatterbox/campioni/`, con il nome della voce (minuscole, senza spazi né accenti: `giuseppe.wav`). Servono 10-20 secondi di lettura naturale, in una stanza silenziosa. I campioni **non sono nel repository** (sono voci di persone): chi clona il progetto usa i propri. Per convertire una registrazione del telefono (taglia il silenzio iniziale, uniforma il volume, WAV mono a 24 kHz):
 
 ```powershell
 ffmpeg -i registrazione.m4a -af "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.1,loudnorm=I=-20:TP=-2:LRA=11" -ac 1 -ar 24000 voce/chatterbox/campioni/giuseppe.wav
 ```
 
-*Avvio* (ogni volta, prima di iniziare a leggere):
+*Una volta sola*: immagine e container (poi riparte da solo con Docker Desktop, come Piper e RabbitMQ).
 
 ```powershell
 cd voce/chatterbox
-.\.venv\Scripts\Activate.ps1
-python server.py giuseppe           # la prima voce scritta e' quella usata da voce
+docker build -t eco-chatterbox .
+docker run -d --name eco-chatterbox --gpus all -p 127.0.0.1:5051:5051 -v eco-chatterbox-modello:/cache/huggingface -v "${PWD}\campioni:/app/campioni:ro" --restart unless-stopped eco-chatterbox
+docker logs -f eco-chatterbox
 ```
 
-È pronto quando scrive `Running on http://127.0.0.1:5051`. Nel terminale **Ctrl+C ferma il server**: per copiare il testo usare Ctrl+Maiusc+C.
+- La prima build dura una decina di minuti: PyTorch con CUDA pesa qualche GB. Le versioni delle librerie sono bloccate in `requirements.txt`.
+- Il **modello** (circa 3 GB) non è nell'immagine: si scarica al primo avvio nel volume `eco-chatterbox-modello` e resta lì.
+- I **campioni** restano sul PC: il container li legge dalla cartella `campioni/`, in sola lettura. Non finiscono mai dentro un'immagine (`.dockerignore`).
+- Le voci da caricare sono scritte nel `CMD` del `Dockerfile` (`giuseppe stella`; la prima è quella predefinita). Un campione mancante non blocca il server: viene saltato con un avviso.
+- È pronto quando il log scrive `Running on http://0.0.0.0:5051`: a ogni avvio servono da 30 secondi a un paio di minuti per caricare il modello. Fino ad allora `voce` usa Riccardo e nella plancia compare solo lui: poi basta ricaricare la pagina.
+- `docker stop eco-chatterbox` libera i circa 3 GB della GPU; `docker start eco-chatterbox` lo riaccende.
 
-La voce usata si sceglie in `voce/src/main/resources/application.properties` (`voce.chatterbox.voce=giuseppe`); con `voce.chatterbox.attivo=false` si usa solo Riccardo.
+> ⚠️ **Memoria di WSL2 (Windows)**: il container deve caricare il modello in RAM prima di spostarlo sulla GPU. Se in `docker stats` il limite di memoria è intorno ai 4 GB, va alzato nel file `%USERPROFILE%\.wslconfig` (`[wsl2]` → `memory=8GB`), poi `wsl --shutdown` e riavvio di Docker Desktop.
 
-> ⚠️ Con 4 GB di memoria la GPU è al limite: conviene caricare **una sola voce** e chiudere altri programmi che usano la scheda. Se la generazione è lenta (`Sampling` sotto 20 it/s), `nvidia-smi` durante la lettura dice perché: `P8` = scheda in risparmio energetico (su alcuni portatili succede dopo una sospensione: si risolve riavviando), memoria vicina a 4096 MiB = la memoria trabocca nella RAM.
+> ⚠️ **GPU da 4 GB**: il modello ne occupa circa 3. Le voci analizzate restano nella RAM e vanno sulla GPU solo il tempo di una frase, quindi la memoria della GPU non cresce con il numero delle voci. Se la generazione è lenta (`Sampling` sotto 20 it/s), `nvidia-smi` durante la lettura dice perché: `P8` = scheda in risparmio energetico (su alcuni portatili succede dopo una sospensione: si risolve riavviando), memoria vicina a 4096 MiB = un altro programma sta usando la scheda.
+
+La voce predefinita di `voce` si sceglie in `voce/src/main/resources/application.properties` (`voce.chatterbox.voce=giuseppe`); con `voce.chatterbox.attivo=false` si usa solo Riccardo. Il lettore può comunque scegliere la voce dalla plancia.
+
+*Senza Docker* (per sviluppare `server.py`): un ambiente Python 3.11 con `pip install -r requirements.txt`, poi `python server.py giuseppe stella`, che risponde su `127.0.0.1:5051`. Il container va fermato prima: due modelli non stanno insieme nella GPU.
 
 **Test** (con Docker Desktop avviato), in ogni servizio:
 
@@ -250,7 +252,8 @@ cd libri        # oppure voce, immagini
 | `GET` | `/api/libri` | elenco dei libri, dal più recente | 200 |
 | `GET` | `/api/libri/{id}/pagine/{numero}` | una pagina con le sue frasi (e prepara in anticipo l'audio della successiva) | 200, 400, 404 |
 | `DELETE` | `/api/libri/{id}` | elimina un libro con pagine e frasi | 204, 400, 404 |
-| `GET` | `/api/voce/sintesi?testo=...` | l'audio della frase (`audio/mpeg`) | 200, 400, 503 |
+| `GET` | `/api/voce/sintesi?testo=...&voce=stella` | l'audio della frase (`audio/mpeg`); `voce` facoltativo (`riccardo` o una voce clonata), senza vale la predefinita | 200, 400, 503 |
+| `GET` | `/api/voce/voci` | le voci che il lettore può scegliere: Riccardo sempre, le voci clonate solo se Chatterbox risponde | 200 |
 | `GET` | `/api/immagini/temi` | i temi del catalogo, in ordine | 200 |
 | `GET` | `/api/immagini/temi/{tema}` | le immagini di un tema | 200, 404 |
 | `GET` | `/api/immagini/file/{tema}/{nome}` | il file dell'immagine | 200, 404 |
