@@ -5,7 +5,7 @@ import AtmosferaPagina from '../components/AtmosferaPagina'
 import ControlliLettura from '../components/ControlliLettura'
 import LuciCandele from '../components/LuciCandele'
 import { useAtmosfera } from '../hooks/useAtmosfera'
-import { useVoceNarrante } from '../hooks/useVoceNarrante'
+import { leggiVoce, useVoceNarrante } from '../hooks/useVoceNarrante'
 import { leggiAtmosfera, salvaAtmosfera } from '../utils/atmosfera'
 import { leggiSegnalibro, salvaSegnalibro } from '../utils/segnalibro'
 import '../styles/Lettura.css'
@@ -74,10 +74,12 @@ export default function Lettura() {
 
   // Riparte ogni volta che cambia il libro (id) o la pagina (numero).
   // Qui dentro si aggiorna lo stato solo con la risposta del server (then / catch / finally).
+  // La voce scelta la legge dal browser al momento della richiesta: NON e' tra le dipendenze,
+  // cosi' cambiare voce non ricarica la pagina (vale dalla prossima pagina caricata).
   useEffect(() => {
     let attivo = true
 
-    paginaLibro(id, numero)
+    paginaLibro(id, numero, leggiVoce())
       .then((dati) => {
         if (attivo) setPagina(dati)
       })

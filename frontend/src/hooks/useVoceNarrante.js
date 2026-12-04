@@ -42,7 +42,8 @@ const CHIAVE_VOCE = "eco-voce";
 // Stessa regola del servizio voce: solo minuscole, numeri, - e _
 const NOME_VOCE = /^[a-z0-9_-]{1,30}$/;
 
-function leggiVoce() {
+// Esportata: la usa anche Lettura.jsx, per dire a libri con quale voce preparare la pagina dopo
+export function leggiVoce() {
   try {
     const salvata = localStorage.getItem(CHIAVE_VOCE);
     return salvata && NOME_VOCE.test(salvata) ? salvata : null;

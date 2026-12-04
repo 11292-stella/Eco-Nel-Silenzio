@@ -67,9 +67,12 @@ export async function caricaLibro(file, titolo) {
  * Restituisce un oggetto come il PaginaDto di Spring:
  * { libroId, numero, totalePagine, frasi: [{ numero, testo }, ...] }
  * Se il libro o la pagina non esistono il backend risponde 404 (es. "Pagina 9 del libro 5 non trovata").
+ * @param voce  la voce che il lettore sta ascoltando ("riccardo", "stella"...): libri la mette nei messaggi
+ *              per RabbitMQ, cosi' la pagina dopo si prepara con quella voce. Senza, decide il servizio voce.
  */
-export async function paginaLibro(id, numero) {
-  const risposta = await fetch(`${BASE}/${id}/pagine/${numero}`);
+export async function paginaLibro(id, numero, voce) {
+  const parametri = voce ? `?voce=${encodeURIComponent(voce)}` : "";
+  const risposta = await fetch(`${BASE}/${id}/pagine/${numero}${parametri}`);
 
   if (!risposta.ok) {
     throw new Error(
