@@ -22,6 +22,9 @@
 #   Invoke-WebRequest -Uri http://127.0.0.1:5051/synthesize -Method Post -ContentType "application/json; charset=utf-8" -Body '{"text":"Il vento soffiava sul porto.","priorita":"anticipo"}' -OutFile anticipo.wav
 #   Invoke-WebRequest -Uri http://127.0.0.1:5051/synthesize -Method Post -ContentType "application/json; charset=utf-8" -Body '{"text":"3."}'
 #     → 500 con {"errore": ...}: bug di Chatterbox con i testi cortissimi (il servizio voce usera' Riccardo)
+#   Una voce NUOVA, senza riavvio (un .wav di 5-60 secondi e il nome da mostrare):
+#   curl.exe -F "nome=Prova Voce" -F "campione=@campioni\stella.wav" http://127.0.0.1:5051/voci
+#     → 201 {"nome":"prova-voce","titolo":"Prova Voce"}; di nuovo → 409 (esiste gia')
 #
 # Se va lento (Sampling sotto 20 it/s):
 #   - "memoria GPU" nel log vicina a 4 GB → la memoria trabocca nella RAM: meno voci, chiudere altri programmi
@@ -33,8 +36,10 @@ import json
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
+import unicodedata
 import wave
 from pathlib import Path
 
@@ -64,7 +69,15 @@ FILE_TITOLI = CARTELLA_CAMPIONI / "voci.json"
 # niente "..", "/", spazi, maiuscole o nomi lunghissimi
 NOME_VOCE = re.compile(r"[a-z0-9_-]{1,30}")
 
+# Una voce registrata: limiti del campione
+DURATA_MINIMA_SECONDI = 5        # meno di cosi' Chatterbox non capisce bene la voce
+DURATA_MASSIMA_SECONDI = 60      # di piu' non serve (basta ~10-20 s) e rallenta l'analisi
+MAX_TITOLO = 40                  # come in Java (VociService.MAX_TITOLO): finisce in un pulsante della plancia
+RISERVATI = {"riccardo", "predefinita"}   # riccardo = Piper; predefinita = la voce di serie di Chatterbox
+
 app = Flask(__name__)
+# Un .wav di 60 s a 48 kHz stereo 16 bit sono ~11 MB: oltre, Flask risponde 413 da solo
+app.config["MAX_CONTENT_LENGTH"] = 15 * 1024 * 1024
 
 
 class FilaGpu:
@@ -286,6 +299,95 @@ def sintetizza():
     print(f"              memoria GPU: {memoria_gpu()}")
 
     return Response(in_wav(audio, modello.sr), mimetype="audio/wav")
+
+
+# ===== Una voce nuova dal browser (passando dal servizio voce) =====
+
+registrazione = threading.Lock()     # due registrazioni insieme non devono scegliere lo stesso id
+
+
+def id_da_titolo(titolo):
+    """'Maria Rossì' → 'maria-rossi': senza accenti, minuscolo, solo [a-z0-9-], al massimo 30 caratteri."""
+    senza_accenti = unicodedata.normalize("NFKD", titolo).encode("ascii", "ignore").decode("ascii")
+    nome = re.sub(r"[^a-z0-9]+", "-", senza_accenti.lower()).strip("-")
+    return nome[:30].rstrip("-")
+
+
+def durata_wav(percorso):
+    """Durata in secondi di un .wav; None se non e' un .wav valido."""
+    try:
+        with wave.open(str(percorso), "rb") as file:
+            frequenza = file.getframerate()
+            return file.getnframes() / frequenza if frequenza > 0 else None
+    except (wave.Error, EOFError):
+        return None
+
+
+def salva_titoli():
+    """Riscrive campioni/voci.json in modo atomico: prima un file temporaneo, poi lo scambio."""
+    temporaneo = FILE_TITOLI.with_suffix(".json.part")
+    temporaneo.write_text(json.dumps(titoli, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(temporaneo, FILE_TITOLI)
+
+
+@app.post("/voci")
+def nuova_voce():
+    """
+    multipart/form-data: nome = il nome da mostrare ("Maria Rossì"), campione = un .wav di 5-60 secondi.
+    201 {"nome": id, "titolo": ...} | 400 dati sbagliati | 409 id gia' usato o riservato | 413 file troppo grande
+    | 500 Chatterbox non riesce ad analizzare il campione (il file non resta in campioni/).
+    """
+    titolo = (request.form.get("nome") or "").strip()
+    if not titolo or len(titolo) > MAX_TITOLO:
+        return jsonify(errore=f"Il nome e' obbligatorio, al massimo {MAX_TITOLO} caratteri"), 400
+    nome = id_da_titolo(titolo)
+    if not NOME_VOCE.fullmatch(nome):
+        return jsonify(errore="Il nome deve contenere almeno una lettera o un numero"), 400
+    file = request.files.get("campione")
+    if file is None:
+        return jsonify(errore="Manca il campione della voce (campo 'campione')"), 400
+
+    with registrazione:
+        if nome in RISERVATI or nome in voci:
+            return jsonify(errore=f"Esiste gia' una voce con questo nome: {nome}"), 409
+
+        CARTELLA_CAMPIONI.mkdir(exist_ok=True)
+        # Prima in un file temporaneo ".nuova-xxxx.wav" (finisce in .wav: chi legge l'audio guarda anche l'estensione).
+        # Se restasse li' dopo un crash, all'avvio verrebbe saltato: il punto nel nome non e' ammesso.
+        # In campioni/<id>.wav arriva solo un campione controllato e analizzato
+        fd, nome_temporaneo = tempfile.mkstemp(prefix=".nuova-", suffix=".wav", dir=CARTELLA_CAMPIONI)
+        os.close(fd)
+        temporaneo = Path(nome_temporaneo)
+        try:
+            file.save(temporaneo)
+            durata = durata_wav(temporaneo)
+            if durata is None:
+                return jsonify(errore="Il campione deve essere un file .wav"), 400
+            if not DURATA_MINIMA_SECONDI <= durata <= DURATA_MASSIMA_SECONDI:
+                return jsonify(errore=f"Il campione deve durare tra {DURATA_MINIMA_SECONDI} e "
+                                      f"{DURATA_MASSIMA_SECONDI} secondi (questo: {durata:.1f} s)"), 400
+
+            # L'analisi usa la GPU e modello.conds: passa dalla fila come un lettore (e' una persona che aspetta)
+            fila.entra_lettore()
+            try:
+                prepara_voce(nome, temporaneo)
+            except Exception as e:
+                print(f"ERRORE nell'analisi del campione di '{nome}': {type(e).__name__}: {e}")
+                return jsonify(errore=f"Chatterbox non e' riuscito ad analizzare la voce: {type(e).__name__}"), 500
+            finally:
+                if modello.conds is not None:      # in caso di errore a meta'
+                    modello.conds = None
+                torch.cuda.empty_cache()
+                fila.esci(True)
+
+            os.replace(temporaneo, CARTELLA_CAMPIONI / f"{nome}.wav")   # la voce e' buona: diventa definitiva
+            titoli[nome] = titolo
+            salva_titoli()
+        finally:
+            temporaneo.unlink(missing_ok=True)     # se qualcosa e' andato storto, niente file a meta'
+
+    print(f"Voce nuova: '{nome}' ({titolo}), {durata:.1f} s — voci disponibili: {sorted(voci)}")
+    return jsonify(nome=nome, titolo=titolo), 201
 
 
 if __name__ == "__main__":
