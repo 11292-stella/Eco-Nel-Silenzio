@@ -65,7 +65,7 @@ class VociServiceTest {
     }
 
     @Test
-    @DisplayName("Chatterbox acceso → Riccardo per primo, poi le voci clonate (senza la voce di serie), predefinita giuseppe")
+    @DisplayName("Chatterbox acceso (risposta senza titoli, come un server vecchio) → Riccardo per primo, poi le voci clonate con la maiuscola, predefinita giuseppe")
     void elencoDaChatterbox() {
         VociService.ElencoVoci elenco = service(true, urlSintesi, "giuseppe").voci();
 
@@ -128,6 +128,50 @@ class VociServiceTest {
 
         assertThat(elenco.voci()).extracting(VociService.Voce::nome).containsExactly("riccardo", "stella");
         assertThat(elenco.predefinita()).isEqualTo("riccardo");
+    }
+
+    // ===== I nomi da mostrare (campioni/voci.json di Chatterbox) =====
+
+    @Test
+    @DisplayName("titoli dal server → nella plancia il nome con spazi e accenti, l'id resta quello tecnico")
+    void titoliDalServer() {
+        rispostaJson = """
+                {"voci":["giuseppe","maria-rossi","stella"],"predefinita":"giuseppe",
+                 "titoli":{"giuseppe":"Giuseppe","maria-rossi":"Maria Rossì","stella":"Stella Marucelli"}}""";
+
+        VociService.ElencoVoci elenco = service(true, urlSintesi, "giuseppe").voci();
+
+        assertThat(elenco.voci()).containsExactly(
+                new VociService.Voce("riccardo", "Riccardo", false),
+                new VociService.Voce("giuseppe", "Giuseppe", true),
+                new VociService.Voce("maria-rossi", "Maria Rossì", true),
+                new VociService.Voce("stella", "Stella Marucelli", true));
+    }
+
+    @Test
+    @DisplayName("titolo mancante, vuoto, di soli spazi, null o troppo lungo → l'id con la maiuscola; spazi ai lati tolti")
+    void titoliNonValidi() {
+        String lungo = "a".repeat(VociService.MAX_TITOLO + 1);
+        rispostaJson = """
+                {"voci":["anna","bruno","carla","dario","elena","fabio"],"predefinita":"anna",
+                 "titoli":{"bruno":"","carla":"   ","dario":null,"elena":"%s","fabio":"  Fabio Neri  "}}"""
+                .formatted(lungo);
+
+        VociService.ElencoVoci elenco = service(true, urlSintesi, "anna").voci();
+
+        assertThat(elenco.voci()).extracting(VociService.Voce::titolo)
+                .containsExactly("Riccardo", "Anna", "Bruno", "Carla", "Dario", "Elena", "Fabio Neri");
+    }
+
+    @Test
+    @DisplayName("un titolo per una voce che il server non ha → ignorato, non compare nessuna voce in piu'")
+    void titoloSenzaVoce() {
+        rispostaJson = """
+                {"voci":["stella"],"predefinita":"stella","titoli":{"stella":"Stella","fantasma":"Voce Fantasma"}}""";
+
+        VociService.ElencoVoci elenco = service(true, urlSintesi, "stella").voci();
+
+        assertThat(elenco.voci()).extracting(VociService.Voce::nome).containsExactly("riccardo", "stella");
     }
 
     // ===== Metodi di supporto =====

@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -20,6 +21,8 @@ import java.util.regex.Pattern;
  *   - le voci clonate sono quelle caricate ADESSO nel server di Chatterbox (GET :5051/voci)
  * Chatterbox spento, in errore o disattivato nei properties → solo Riccardo:
  * nella plancia non compare mai una voce che non funziona.
+ * Il nome da mostrare ("Stella Marucelli", "Maria Rossì") arriva da Chatterbox (campioni/voci.json);
+ * se manca o non va bene, si usa l'id con la maiuscola ("stella" → "Stella").
  */
 @Slf4j
 @Service
@@ -31,17 +34,23 @@ public class VociService {
     // La voce di serie di Chatterbox: non e' italiana, non la proponiamo
     private static final String PREDEFINITA_CHATTERBOX = "predefinita";
 
+    // Il nome da mostrare finisce in un pulsante della plancia: non troppo lungo
+    static final int MAX_TITOLO = 40;
+
     /** Una voce da mostrare nella plancia. clonata = Chatterbox (false = Riccardo). */
     public record Voce(String nome, String titolo, boolean clonata) {}
 
     /** La risposta di GET /api/voce/voci. predefinita = la voce che si sente senza scegliere niente. */
     public record ElencoVoci(List<Voce> voci, String predefinita) {}
 
-    /** Quello che risponde server.py su GET /voci. */
-    public record RispostaChatterbox(List<String> voci, String predefinita) {}
+    /**
+     * Quello che risponde server.py su GET /voci.
+     * titoli = id → nome da mostrare; puo' mancare (server vecchio): allora e' null.
+     */
+    public record RispostaChatterbox(List<String> voci, String predefinita, Map<String, String> titoli) {}
 
     private static final Voce RICCARDO = new Voce(SintesiService.RICCARDO, "Riccardo", false);
-    private static final RispostaChatterbox NESSUNA = new RispostaChatterbox(List.of(), null);
+    private static final RispostaChatterbox NESSUNA = new RispostaChatterbox(List.of(), null, Map.of());
 
     private final ChatterboxProperties chatterbox;
     private final RestClient client;
@@ -72,7 +81,8 @@ public class VociService {
 
         List<Voce> voci = new ArrayList<>();
         voci.add(RICCARDO);
-        clonate.forEach(nome -> voci.add(new Voce(nome, maiuscola(nome), true)));
+        Map<String, String> titoli = risposta.titoli() == null ? Map.of() : risposta.titoli();
+        clonate.forEach(nome -> voci.add(new Voce(nome, titolo(nome, titoli.get(nome)), true)));
 
         return new ElencoVoci(List.copyOf(voci), predefinita(clonate, risposta.predefinita()));
     }
@@ -105,6 +115,17 @@ public class VociService {
             log.info("Chatterbox non risponde, voci disponibili: solo Riccardo ({})", e.getMessage());
             return NESSUNA;
         }
+    }
+
+    // Il nome che arriva da Chatterbox, se c'e' e non e' troppo lungo; altrimenti l'id con la maiuscola
+    private static String titolo(String nome, String dalServer) {
+        if (dalServer != null) {
+            String pulito = dalServer.strip();
+            if (!pulito.isEmpty() && pulito.length() <= MAX_TITOLO) {
+                return pulito;
+            }
+        }
+        return maiuscola(nome);
     }
 
     // "giuseppe" → "Giuseppe"
