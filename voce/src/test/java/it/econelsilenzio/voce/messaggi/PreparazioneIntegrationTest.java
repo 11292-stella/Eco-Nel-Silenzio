@@ -30,6 +30,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import java.nio.charset.StandardCharsets;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
@@ -53,26 +54,35 @@ class PreparazioneIntegrationTest {
     private SintesiService sintesiService;     // finto: niente Piper
 
     @Test
-    @DisplayName("Messaggio come lo manda libri (JSON + __TypeId__ di libri) → il listener prepara la frase")
-    void messaggioDiLibri() {
+    @DisplayName("Messaggio come lo manda libri, con la voce → il listener prepara la frase con quella voce")
+    void messaggioDiLibriConVoce() {
+        pubblica("""
+                {"libroId":5,"pagina":4,"testo":"Era una notte buia.","voce":"stella"}""");
+
+        // il listener lavora in un altro thread: si aspetta fino a 5 secondi
+        verify(sintesiService, timeout(5000)).sintetizzaInAnticipo("Era una notte buia.", "stella");
+    }
+
+    @Test
+    @DisplayName("Messaggio VECCHIO senza \"voce\" (ancora in coda dopo l'aggiornamento) → preparato con la voce dei properties")
+    void messaggioVecchioSenzaVoce() {
         pubblica("""
                 {"libroId":5,"pagina":4,"testo":"Era una notte buia."}""");
 
-        // il listener lavora in un altro thread: si aspetta fino a 5 secondi
-        verify(sintesiService, timeout(5000)).sintetizzaInAnticipo("Era una notte buia.");
+        verify(sintesiService, timeout(5000)).sintetizzaInAnticipo("Era una notte buia.", null);
     }
 
     @Test
     @DisplayName("Piper spento → una sola chiamata, il messaggio NON torna in coda (niente giro infinito)")
     void piperSpentoNessunGiroInfinito() {
-        when(sintesiService.sintetizzaInAnticipo(anyString()))
+        when(sintesiService.sintetizzaInAnticipo(anyString(), any()))
                 .thenThrow(new SintesiException("Il server di Piper non e' disponibile"));
 
         pubblica("""
                 {"libroId":5,"pagina":4,"testo":"Uno."}""");
 
         // after: aspetta 2 secondi INTERI e poi controlla che le chiamate siano state esattamente 1
-        verify(sintesiService, after(2000).times(1)).sintetizzaInAnticipo("Uno.");
+        verify(sintesiService, after(2000).times(1)).sintetizzaInAnticipo("Uno.", null);
         assertThat(messaggiInCoda()).isZero();
     }
 
@@ -81,13 +91,13 @@ class PreparazioneIntegrationTest {
     void messaggioRotto() {
         pubblica("questo non e' JSON");
 
-        verify(sintesiService, after(2000).never()).sintetizzaInAnticipo(anyString());
+        verify(sintesiService, after(2000).never()).sintetizzaInAnticipo(anyString(), any());
         assertThat(messaggiInCoda()).isZero();
 
         // e la coda continua a funzionare per i messaggi dopo
         pubblica("""
                 {"libroId":5,"pagina":4,"testo":"Dopo."}""");
-        verify(sintesiService, timeout(5000)).sintetizzaInAnticipo("Dopo.");
+        verify(sintesiService, timeout(5000)).sintetizzaInAnticipo("Dopo.", null);
     }
 
     // --- utilità ---

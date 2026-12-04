@@ -7,6 +7,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.stereotype.Component;
 
+import java.util.regex.Pattern;
+
 /**
  * Legge dalla coda le frasi mandate da libri e ne prepara l'audio in anticipo.
  * L'mp3 finisce nella stessa cache di GET /api/voce/sintesi: quando il lettore
@@ -20,6 +22,9 @@ public class PreparazioneListener {
 
     // Lo stesso limite del controller (@Size(max = 1000)): oltre, il frontend non la chiederebbe mai
     static final int MAX_CARATTERI = 1000;
+
+    // La stessa regola del controller per il nome della voce: niente "../", maiuscole o nomi lunghissimi
+    private static final Pattern NOME_VOCE = Pattern.compile("[a-z0-9_-]{1,30}");
 
     private final SintesiService sintesiService;
 
@@ -38,9 +43,17 @@ public class PreparazioneListener {
             return;                                   // ack: un messaggio sbagliato non va riprovato
         }
 
+        // senza voce (messaggio vecchio o lettore che non ha scelto) → null = la voce di application.properties
+        String voce = (frase.voce() == null || frase.voce().isBlank()) ? null : frase.voce();
+        if (voce != null && !NOME_VOCE.matcher(voce).matches()) {
+            log.warn("Frase scartata (libro {}, pagina {}): nome della voce non valido",
+                    frase.libroId(), frase.pagina());
+            return;                                   // ack: meglio non preparare che preparare con la voce sbagliata
+        }
+
         try {
-            log.debug("Preparo libro {}, pagina {}: {}", frase.libroId(), frase.pagina(), testo);
-            sintesiService.sintetizzaInAnticipo(testo);   // corsia "anticipo": il lettore passa davanti
+            log.debug("Preparo libro {}, pagina {} con la voce {}: {}", frase.libroId(), frase.pagina(), voce, testo);
+            sintesiService.sintetizzaInAnticipo(testo, voce);   // corsia "anticipo": il lettore passa davanti
         } catch (SintesiException e) {
             // GPU occupata dal lettore, Chatterbox o Piper spenti...: la frase si generera' al momento della lettura
             log.info("Preparazione saltata (libro {}, pagina {}): {}",
