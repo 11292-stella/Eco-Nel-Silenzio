@@ -72,6 +72,7 @@ GET pagina 3 ──▶ libri ──risponde subito──▶ frontend
                        una frase per messaggio, in JSON     (TTL 5 min)     una alla volta, bassa precedenza → cache
 ```
 - Quando il lettore apre una pagina, `libri` manda in coda le frasi della **pagina successiva**; `voce` le genera in background. Quando il lettore ci arriva, l'audio è **già in cache**.
+- Ogni messaggio porta la **voce che il lettore sta ascoltando** (`GET .../pagine/3?voce=stella`): la pagina dopo si prepara con quella voce, non con la predefinita. Un messaggio senza `voce` (per esempio uno vecchio rimasto in coda) usa la voce predefinita; un nome non valido non blocca la lettura, salta solo la preparazione.
 - `libri` **non aspetta** (`@Async`) e non sa nemmeno che `voce` esiste: conosce solo l'exchange.
 - Se `voce` è spento, i messaggi **aspettano in coda**, ma al massimo **5 minuti** (TTL): una frase rimasta in coda più a lungo vuol dire che il lettore ha smesso o ha cambiato libro, e viene buttata. Se RabbitMQ è spento, la lettura funziona lo stesso (l'audio si genera al momento).
 - **Il lettore passa sempre davanti**: con la voce clonata la GPU è una sola, quindi il server di Chatterbox ha una fila a **due corsie**. Le frasi preparate in anticipo partono solo se il lettore non chiede niente da qualche secondo, e rinunciano dopo un'attesa massima. Una frase in anticipo che non trova posto viene saltata: si genererà quando serve.
@@ -120,8 +121,8 @@ Il progetto segue la **piramide dei test**. I test nascono **insieme** al codice
 
 | Servizio | Test | Dettaglio |
 |---|---|---|
-| `libri` | **40** | 23 unit, 6 di integrazione (PostgreSQL in Testcontainers), 10 di controller, 1 di avvio |
-| `voce` | **61** | 15 di controller (sintesi con la scelta della voce, elenco delle voci); 19 della sintesi con un **server finto** che fa sia Piper sia Chatterbox (cache, errori, riserva su Riccardo, voce scelta, richieste contemporanee, le due corsie lettore/anticipo); 7 dell'elenco delle voci (Chatterbox spento, in errore o con nomi non ammessi → solo Riccardo); 6 della pulizia della cache; 9 del listener RabbitMQ; 1 della coda con TTL; 3 di integrazione con **RabbitMQ in Testcontainers**; 1 di avvio. I test che usano ffmpeg vengono saltati se ffmpeg non è installato |
+| `libri` | **48** | 24 unit, 6 di integrazione (PostgreSQL in Testcontainers), 17 di controller (compresa la voce scelta per la preparazione), 1 di avvio |
+| `voce` | **72** | 15 di controller (sintesi con la scelta della voce, elenco delle voci); 22 della sintesi con un **server finto** che fa sia Piper sia Chatterbox (cache, errori, riserva su Riccardo, voce scelta, richieste contemporanee, le due corsie lettore/anticipo, la voce scelta anche per l'anticipo); 7 dell'elenco delle voci (Chatterbox spento, in errore o con nomi non ammessi → solo Riccardo); 6 della pulizia della cache; 16 del listener RabbitMQ (anche voce mancante, vuota o con un nome non valido); 1 della coda con TTL; 4 di integrazione con **RabbitMQ in Testcontainers**; 1 di avvio. I test che usano ffmpeg vengono saltati se ffmpeg non è installato |
 | `immagini` | **35** | 22 del catalogo (compreso il path traversal), 12 di controller, 1 di avvio |
 
 Le richieste contemporanee si provano in modo deterministico: il server finto **trattiene la risposta** finché il test non dà il via (`CountDownLatch`), così due richieste si sovrappongono davvero.
@@ -250,7 +251,7 @@ cd libri        # oppure voce, immagini
 |---|---|---|---|
 | `POST` | `/api/libri` | carica un PDF (multipart: `file`, `titolo` facoltativo) | 201, 400, 413 |
 | `GET` | `/api/libri` | elenco dei libri, dal più recente | 200 |
-| `GET` | `/api/libri/{id}/pagine/{numero}` | una pagina con le sue frasi (e prepara in anticipo l'audio della successiva) | 200, 400, 404 |
+| `GET` | `/api/libri/{id}/pagine/{numero}?voce=stella` | una pagina con le sue frasi (e prepara in anticipo l'audio della successiva, con la voce indicata; `voce` facoltativo) | 200, 400, 404 |
 | `DELETE` | `/api/libri/{id}` | elimina un libro con pagine e frasi | 204, 400, 404 |
 | `GET` | `/api/voce/sintesi?testo=...&voce=stella` | l'audio della frase (`audio/mpeg`); `voce` facoltativo (`riccardo` o una voce clonata), senza vale la predefinita | 200, 400, 503 |
 | `GET` | `/api/voce/voci` | le voci che il lettore può scegliere: Riccardo sempre, le voci clonate solo se Chatterbox risponde | 200 |
@@ -276,7 +277,7 @@ Gli errori hanno sempre la stessa forma:
 
 | Exchange | Routing key | Coda | Da → a | Contenuto |
 |---|---|---|---|---|
-| `eco.voce` (direct) | `prepara` | `voce.preparazione` (durable, TTL 5 minuti) | `libri` → `voce` | `{"libroId":5,"pagina":4,"testo":"Era una notte buia."}` |
+| `eco.voce` (direct) | `prepara` | `voce.preparazione` (durable, TTL 5 minuti) | `libri` → `voce` | `{"libroId":5,"pagina":4,"testo":"Era una notte buia.","voce":"stella"}` (`voce` può mancare) |
 
 ## Autrice
 
