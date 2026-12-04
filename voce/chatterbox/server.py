@@ -1,16 +1,19 @@
 # Server di Chatterbox (voce clonata) per il servizio voce.
 # Parla "come Piper": POST /synthesize con {"text": ...} → risponde con un .wav.
-# Sa tenere PIU' VOCI: ogni file campioni/<nome>.wav e' una voce, analizzata UNA volta all'avvio.
-# Si caricano SOLO le voci scritte nel comando: la RTX 2050 ha 4 GB e il modello ne usa gia' ~3.
+# Sa tenere PIU' VOCI: ogni file campioni/<id>.wav e' una voce, analizzata UNA volta all'avvio.
+# Si caricano TUTTI i campioni che trova nella cartella: non serve piu' scriverli nel comando.
+# Il nome da mostrare (con spazi e accenti, es. "Maria Rossì") sta in campioni/voci.json:
+#   {"giuseppe": "Giuseppe", "maria-rossi": "Maria Rossì"}
+# Senza voci.json (o senza la riga di una voce) il nome si ricava dall'id: "maria-rossi" → "Maria Rossi".
 # Le voci analizzate restano nella RAM del PC: sulla GPU va solo quella che sta leggendo, il tempo di una frase.
 # Fila a due corsie: le frasi del LETTORE passano sempre davanti a quelle preparate in ANTICIPO (RabbitMQ).
 #
 # Come si avvia (PowerShell). Per ora usa l'ambiente di prova-voce (Chatterbox + torch con la GPU):
 #   cd "C:\Users\stell\Desktop\ultimi progetti\Eco_Nel_Silenzio\voce\chatterbox"
 #   & "C:\Users\stell\Desktop\ultimi progetti\prova-voce\.venv\Scripts\Activate.ps1"
-#   python server.py giuseppe            (solo Giuseppe: la prima voce scritta e' quella predefinita)
-#   python server.py giuseppe stella     (Giuseppe e Stella)
-#   python server.py                     (solo la voce di serie di Chatterbox)
+#   python server.py giuseppe            (tutte le voci di campioni/, Giuseppe e' quella predefinita)
+#   python server.py                     (tutte le voci di campioni/, predefinita la prima in ordine alfabetico;
+#                                         con la cartella vuota, solo la voce di serie di Chatterbox)
 # ⚠️ Nel terminale Ctrl+C FERMA il server: per copiare usare Ctrl+Maiusc+C.
 #
 # Prove da un secondo PowerShell:
@@ -26,6 +29,7 @@
 # I campioni sono voci di persone: NON vanno su GitHub (cartella campioni/ nel .gitignore).
 
 import io
+import json
 import os
 import re
 import sys
@@ -55,8 +59,10 @@ CORTESIA_SECONDI = 8         # un anticipo parte solo se il lettore non chiede n
 ATTESA_ANTICIPO_SECONDI = 20 # un anticipo non aspetta piu' di cosi': poi rinuncia (503). Meno dei 60 s di voce
 
 CARTELLA_CAMPIONI = Path(__file__).resolve().parent / "campioni"
-# Nomi ammessi: come i temi di immagini. Il nome arriva da fuori (JSON): niente "..", "/", spazi
-NOME_VOCE = re.compile(r"[a-z0-9_-]+")
+FILE_TITOLI = CARTELLA_CAMPIONI / "voci.json"
+# Id ammessi: la stessa regola del servizio voce (Java). L'id arriva da fuori (JSON, nome del file):
+# niente "..", "/", spazi, maiuscole o nomi lunghissimi
+NOME_VOCE = re.compile(r"[a-z0-9_-]{1,30}")
 
 app = Flask(__name__)
 
@@ -139,37 +145,68 @@ torch.cuda.empty_cache()
 print(f"Voce di serie spostata nella RAM — memoria GPU: {memoria_gpu()}")
 
 
-def carica_voci(nomi):
-    """Analizza una volta sola i campioni richiesti (campioni/<nome>.wav)."""
-    for nome in nomi:
-        if not NOME_VOCE.fullmatch(nome):
-            print(f"ERRORE: nome di voce non ammesso: {nome!r} (solo minuscole, numeri, - e _)")
-            sys.exit(1)
-        campione = CARTELLA_CAMPIONI / f"{nome}.wav"
-        if not campione.is_file():
-            # Solo un avviso: il server parte con le voci che trova. Se si chiudesse, dentro Docker
-            # (--restart unless-stopped) ripartirebbe e si richiuderebbe all'infinito
-            # (es. chi clona il progetto: i campioni non sono su GitHub)
-            print(f"ATTENZIONE: campione non trovato, salto la voce '{nome}': {campione}")
+def prepara_voce(nome, campione):
+    """Analizza UNA volta un campione e tiene la voce nella RAM. La usera' anche la registrazione dal browser."""
+    inizio_voce = time.time()
+    # inference_mode: senza, PyTorch si tiene sulla GPU tutti i passaggi intermedi dell'analisi
+    # (servirebbero solo per addestrare il modello): ~270 MB per voce che restavano attaccati alla voce
+    with torch.inference_mode():
+        modello.prepare_conditionals(str(campione))
+    # prepare_conditionals crea un oggetto nuovo sulla GPU: lo spostiamo nella RAM e liberiamo la GPU
+    voci[nome] = modello.conds.to(RAM)
+    modello.conds = None
+    torch.cuda.empty_cache()
+    print(f"Voce '{nome}' pronta in {time.time() - inizio_voce:.1f} s (nella RAM) — memoria GPU: {memoria_gpu()}")
+
+
+def carica_tutte_le_voci():
+    """Ogni campioni/<id>.wav con un id ammesso diventa una voce. I file con un nome sbagliato si saltano."""
+    if not CARTELLA_CAMPIONI.is_dir():
+        # chi clona il progetto: i campioni non sono su GitHub. Si parte con la voce di serie
+        print(f"ATTENZIONE: cartella dei campioni non trovata: {CARTELLA_CAMPIONI}")
+        return
+    for campione in sorted(CARTELLA_CAMPIONI.glob("*.wav")):
+        nome = campione.stem                           # "maria-rossi.wav" → "maria-rossi"
+        if not NOME_VOCE.fullmatch(nome) or nome == PREDEFINITA:
+            # Solo un avviso, mai sys.exit: dentro Docker (--restart unless-stopped)
+            # il server ripartirebbe e si richiuderebbe all'infinito
+            print(f"ATTENZIONE: salto {campione.name}: nome non ammesso (solo minuscole, numeri, - e _, max 30)")
             continue
-        inizio_voce = time.time()
-        # inference_mode: senza, PyTorch si tiene sulla GPU tutti i passaggi intermedi dell'analisi
-        # (servirebbero solo per addestrare il modello): ~270 MB per voce che restavano attaccati alla voce
-        with torch.inference_mode():
-            modello.prepare_conditionals(str(campione))
-        # prepare_conditionals crea un oggetto nuovo sulla GPU: lo spostiamo nella RAM e liberiamo la GPU
-        voci[nome] = modello.conds.to(RAM)
-        modello.conds = None
-        torch.cuda.empty_cache()
-        print(f"Voce '{nome}' pronta in {time.time() - inizio_voce:.1f} s (nella RAM) — memoria GPU: {memoria_gpu()}")
+        prepara_voce(nome, campione)
 
 
-# Le voci da caricare sono quelle scritte nel comando; la prima e' quella usata quando la richiesta non ne chiede una
-nomi_richiesti = sys.argv[1:]
-carica_voci(nomi_richiesti)
-# La voce iniziale e' la prima richiesta che e' stata caricata davvero; se non ce n'e' nessuna, la voce di serie
-caricate = [nome for nome in nomi_richiesti if nome in voci]
-voce_iniziale = caricate[0] if caricate else PREDEFINITA
+def leggi_titoli():
+    """I nomi da mostrare, da campioni/voci.json. Mancante o rotto → {} (si usano gli id)."""
+    try:
+        dati = json.loads(FILE_TITOLI.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        print(f"ATTENZIONE: {FILE_TITOLI.name} non e' un JSON valido, uso gli id come nomi: {e}")
+        return {}
+    if not isinstance(dati, dict):
+        return {}
+    # solo testi non vuoti e non lunghissimi: finiscono nella plancia
+    return {nome: titolo.strip() for nome, titolo in dati.items()
+            if isinstance(titolo, str) and 0 < len(titolo.strip()) <= 40}
+
+
+def titolo_da_id(nome):
+    """'maria-rossi' → 'Maria Rossi': il nome da mostrare quando voci.json non lo dice."""
+    return re.sub(r"[-_]+", " ", nome).strip().title()
+
+
+carica_tutte_le_voci()
+titoli = leggi_titoli()
+
+# La voce predefinita (quella usata quando la richiesta non ne chiede una):
+#   quella scritta nel comando, se e' stata caricata; altrimenti la prima in ordine alfabetico;
+#   con nessun campione, la voce di serie di Chatterbox
+clonate = sorted(nome for nome in voci if nome != PREDEFINITA)
+richiesta = sys.argv[1] if len(sys.argv) > 1 else None
+if richiesta and richiesta not in voci:
+    print(f"ATTENZIONE: la voce predefinita '{richiesta}' non c'e' tra i campioni")
+voce_iniziale = richiesta if richiesta in voci else (clonate[0] if clonate else PREDEFINITA)
 
 print(f"Voci disponibili: {sorted(voci)} — senza richiesta si usa: {voce_iniziale}")
 print(f"Memoria GPU dopo l'avvio: {memoria_gpu()}")
@@ -190,7 +227,9 @@ def in_wav(audio: torch.Tensor, frequenza: int) -> bytes:
 
 @app.get("/voci")
 def elenco_voci():
-    return jsonify(voci=sorted(voci), predefinita=voce_iniziale)
+    # "titoli": il nome da mostrare per ogni voce (i client vecchi lo ignorano e usano solo "voci")
+    return jsonify(voci=sorted(voci), predefinita=voce_iniziale,
+                   titoli={nome: titoli.get(nome) or titolo_da_id(nome) for nome in sorted(voci)})
 
 
 @app.post("/synthesize")

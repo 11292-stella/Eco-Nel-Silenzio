@@ -2,7 +2,7 @@
 # A differenza di eco-piper, nell'immagine NON ci sono:
 #   - il modello (3,2 GB): si scarica al primo avvio in un volume Docker (eco-chatterbox-modello)
 #   - i campioni delle voci: sono voci di persone, restano nella cartella campioni/ del PC
-#     (montata nel container in sola lettura) e mai su Git o dentro un'immagine
+#     (montata nel container, che ci puo' anche scrivere le voci registrate dal browser) e mai su Git o dentro un'immagine
 #
 # Costruire l'immagine (dalla cartella voce\chatterbox):
 #   docker build -t eco-chatterbox .
@@ -10,10 +10,11 @@
 # Avviare il container (si riavvia da solo con Docker Desktop, come eco-piper ed eco-rabbitmq):
 #   docker run -d --name eco-chatterbox --gpus all -p 127.0.0.1:5051:5051 `
 #     -v eco-chatterbox-modello:/cache/huggingface `
-#     -v "${PWD}\campioni:/app/campioni:ro" `
+#     -v "${PWD}\campioni:/app/campioni" `
 #     --restart unless-stopped eco-chatterbox
 #
-# Altre voci (al posto di "giuseppe stella"): aggiungere i nomi in fondo al docker run, es. ... eco-chatterbox python server.py stella
+# Le voci sono TUTTI i campioni/<id>.wav: per una voce nuova basta il file e un riavvio (docker restart eco-chatterbox).
+# Un'altra voce predefinita (al posto di giuseppe): in fondo al docker run, es. ... eco-chatterbox python server.py stella
 # Log:     docker logs -f eco-chatterbox
 # Fermare: docker stop eco-chatterbox   (libera i ~3 GB della GPU)
 
@@ -38,5 +39,5 @@ ENV PYTHONUNBUFFERED=1
 
 EXPOSE 5051
 
-# Le voci caricate all'avvio: la prima e' quella predefinita
-CMD ["python", "server.py", "giuseppe", "stella"]
+# Si caricano tutte le voci di campioni/; giuseppe e' quella predefinita
+CMD ["python", "server.py", "giuseppe"]
