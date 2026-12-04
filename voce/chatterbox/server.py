@@ -26,6 +26,7 @@
 # I campioni sono voci di persone: NON vanno su GitHub (cartella campioni/ nel .gitignore).
 
 import io
+import os
 import re
 import sys
 import threading
@@ -40,6 +41,10 @@ from flask import Flask, Response, jsonify, request
 from chatterbox.mtl_tts import ChatterboxMultilingualTTS
 
 PORTA = 5051                 # Piper e' sulla 5050: possono restare accesi tutti e due
+# Su che indirizzo risponde il server:
+#   avviato a mano su Windows → 127.0.0.1 (solo questo PC; e non localhost, la solita storia di IPv6)
+#   dentro Docker → 0.0.0.0 (lo imposta il Dockerfile), altrimenti da fuori dal container non si raggiunge
+HOST = os.environ.get("ECO_HOST", "127.0.0.1")
 SEME = 42                    # seme fisso: la voce resta piu' uguale da una frase all'altra
 LINGUA = "it"
 PREDEFINITA = "predefinita"  # la voce che Chatterbox ha di suo
@@ -142,8 +147,11 @@ def carica_voci(nomi):
             sys.exit(1)
         campione = CARTELLA_CAMPIONI / f"{nome}.wav"
         if not campione.is_file():
-            print(f"ERRORE: campione non trovato: {campione}")
-            sys.exit(1)
+            # Solo un avviso: il server parte con le voci che trova. Se si chiudesse, dentro Docker
+            # (--restart unless-stopped) ripartirebbe e si richiuderebbe all'infinito
+            # (es. chi clona il progetto: i campioni non sono su GitHub)
+            print(f"ATTENZIONE: campione non trovato, salto la voce '{nome}': {campione}")
+            continue
         inizio_voce = time.time()
         # inference_mode: senza, PyTorch si tiene sulla GPU tutti i passaggi intermedi dell'analisi
         # (servirebbero solo per addestrare il modello): ~270 MB per voce che restavano attaccati alla voce
@@ -159,7 +167,9 @@ def carica_voci(nomi):
 # Le voci da caricare sono quelle scritte nel comando; la prima e' quella usata quando la richiesta non ne chiede una
 nomi_richiesti = sys.argv[1:]
 carica_voci(nomi_richiesti)
-voce_iniziale = nomi_richiesti[0] if nomi_richiesti else PREDEFINITA
+# La voce iniziale e' la prima richiesta che e' stata caricata davvero; se non ce n'e' nessuna, la voce di serie
+caricate = [nome for nome in nomi_richiesti if nome in voci]
+voce_iniziale = caricate[0] if caricate else PREDEFINITA
 
 print(f"Voci disponibili: {sorted(voci)} — senza richiesta si usa: {voce_iniziale}")
 print(f"Memoria GPU dopo l'avvio: {memoria_gpu()}")
@@ -240,5 +250,4 @@ def sintetizza():
 
 
 if __name__ == "__main__":
-    # 127.0.0.1 e non localhost (la solita storia di IPv6 su Windows)
-    app.run(host="127.0.0.1", port=PORTA, threaded=True)
+    app.run(host=HOST, port=PORTA, threaded=True)

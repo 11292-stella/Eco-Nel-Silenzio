@@ -35,3 +35,5 @@ build/
 # Chatterbox: i campioni sono voci di persone, non vanno su GitHub
 chatterbox/campioni/
 chatterbox/.venv/
+# file compilati di Python (si ricreano da soli)
+chatterbox/__pycache__/

@@ -1,0 +1,7 @@
+# Cosa NON entra nell'immagine quando si fa "docker build"
+# I campioni sono voci di persone: si montano da fuori, mai dentro un'immagine
+campioni/
+__pycache__/
+.venv/
+*.wav
+versioni-prova.txt
