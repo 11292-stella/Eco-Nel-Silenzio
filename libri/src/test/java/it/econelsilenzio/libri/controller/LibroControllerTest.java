@@ -7,6 +7,8 @@ import it.econelsilenzio.libri.service.LibroService;
 import it.econelsilenzio.libri.service.PreparazioneAudioService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.mock.web.MockMultipartFile;
@@ -99,6 +101,48 @@ class LibroControllerTest {
 
         // Fase 3: aperta la pagina 3, si chiede di preparare l'audio delle successive
         verify(preparazioneAudioService).preparaDopo(1L, 3, null);
+    }
+
+    // --- V4: la voce scelta dal lettore ---
+
+    @Test
+    @DisplayName("GET di una pagina con ?voce=stella → 200 e la pagina dopo si prepara con la voce stella")
+    void paginaConVoce() throws Exception {
+        when(libroService.pagina(1L, 3)).thenReturn(paginaDiProva());
+
+        mockMvc.perform(get("/api/libri/1/pagine/3").param("voce", "stella"))
+                .andExpect(status().isOk());
+
+        verify(preparazioneAudioService).preparaDopo(1L, 3, "stella");
+    }
+
+    @ParameterizedTest(name = "voce [{0}] → come se mancasse")
+    @ValueSource(strings = {"", "   "})
+    @DisplayName("GET con ?voce vuota → 200 e preparazione senza voce (decide il servizio voce)")
+    void paginaConVoceVuota(String voce) throws Exception {
+        when(libroService.pagina(1L, 3)).thenReturn(paginaDiProva());
+
+        mockMvc.perform(get("/api/libri/1/pagine/3").param("voce", voce))
+                .andExpect(status().isOk());
+
+        verify(preparazioneAudioService).preparaDopo(1L, 3, null);
+    }
+
+    @ParameterizedTest(name = "voce [{0}] → niente preparazione")
+    @ValueSource(strings = {"../stella", "Stella", "stella giuseppe", "abcdefghijklmnopqrstuvwxyz12345"})
+    @DisplayName("GET con un nome di voce non valido → la pagina arriva lo stesso (200), ma niente in coda")
+    void paginaConVoceNonValida(String voce) throws Exception {
+        when(libroService.pagina(1L, 3)).thenReturn(paginaDiProva());
+
+        mockMvc.perform(get("/api/libri/1/pagine/3").param("voce", voce))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.numero").value(3));
+
+        verifyNoInteractions(preparazioneAudioService);
+    }
+
+    private PaginaDto paginaDiProva() {
+        return new PaginaDto(1L, 3, 42, List.of(new PaginaDto.FraseDto(1, "Era una notte buia.")));
     }
 
     @Test
