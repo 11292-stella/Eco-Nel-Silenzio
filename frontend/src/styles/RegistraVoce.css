@@ -1,0 +1,94 @@
+/* Il registratore della voce: la finestra di pergamena di ConfermaElimina, con dentro il testo da leggere */
+
+.registra-spiegazione {
+  font-size: 1rem;
+  margin-bottom: 0.75rem;
+}
+
+/* il testo da leggere ad alta voce: come una pagina del libro */
+.registra-testo {
+  font-family: 'EB Garamond', Georgia, serif;
+  font-size: 1.2rem;
+  line-height: 1.6;
+  white-space: pre-line;                       /* gli a capo del testo restano */
+  margin: 0 0 1rem;
+  padding: 0.9rem 1.2rem;
+  border-left: 3px solid var(--oro);
+  background: rgba(255, 250, 235, 0.55);
+  border-radius: 2px;
+}
+
+.registra-comandi {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.registra-pulsante {
+  min-width: 11rem;
+}
+
+/* il timer, con il pallino rosso che pulsa mentre si registra */
+.registra-timer {
+  font-family: 'IM Fell English', Georgia, serif;
+  font-size: 1.1rem;
+  font-variant-numeric: tabular-nums;          /* le cifre non ballano */
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.registra-timer-nota {
+  font-style: italic;
+  font-size: 0.9rem;
+  color: rgba(59, 42, 26, 0.7);
+}
+
+.registra-pallino {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 50%;
+  background: #b3261e;
+  animation: registra-pulsa 1.2s ease-in-out infinite;
+}
+
+@keyframes registra-pulsa {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+
+.registra-riascolto {
+  margin-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.registra-riascolto audio {
+  width: 100%;
+}
+
+.registra-etichetta {
+  font-family: 'IM Fell English', Georgia, serif;
+  font-size: 1rem;
+}
+
+/* il campo del nome: carta chiara, bordo color legno */
+.registra-nome {
+  font-family: 'EB Garamond', Georgia, serif;
+  font-size: 1.1rem;
+  background-color: var(--carta-chiara);
+  border-color: rgba(107, 68, 35, 0.5);
+  color: var(--inchiostro);
+}
+
+.registra-nome:focus {
+  background-color: #fffaf0;
+  border-color: var(--oro);
+  box-shadow: 0 0 0 0.2rem rgba(201, 163, 78, 0.3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .registra-pallino { animation: none; }
+} /* fine @media prefers-reduced-motion */

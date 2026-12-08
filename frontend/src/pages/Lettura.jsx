@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 import { paginaLibro } from '../api/libri'
 import AtmosferaPagina from '../components/AtmosferaPagina'
@@ -120,6 +120,20 @@ export default function Lettura() {
     ceSuccessivo,
     onFineFoglio: avanti,
   })
+
+  // Cambiando voce a meta' pagina, le pagine dopo sarebbero gia' in preparazione con la voce di PRIMA
+  // (libri le ha mandate a RabbitMQ quando la pagina e' arrivata). Si richiede la pagina con la voce nuova,
+  // senza usare la risposta: libri rimanda in coda le pagine dopo con la voce giusta.
+  // La pagina attuale non si ricarica e la lettura non si ferma.
+  const voceDellaPagina = useRef(leggiVoce())
+  useEffect(() => {
+    if (voce.voceScelta === voceDellaPagina.current) return
+    voceDellaPagina.current = voce.voceScelta
+    paginaLibro(id, numero, voce.voceScelta)
+      .catch((err) => console.warn('Preparazione con la voce nuova non riuscita:', err.message))
+    // id e numero NON sono dipendenze: a ogni pagina nuova ci pensa gia' l'effetto che la carica
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voce.voceScelta])
 
   // Fa partire l'animazione del foglio che gira
   function sfoglia(verso) {

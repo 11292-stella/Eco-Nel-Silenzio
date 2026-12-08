@@ -1,0 +1,118 @@
+/* La pagina delle voci: dentro la cornice, una scheda di pergamena per ogni voce */
+
+.voci-registra {
+  text-align: center;
+  margin-bottom: 2.5rem;
+}
+
+/* "Registra una nuova voce": lo stesso cuoio di "Carica un libro" */
+.btn-apri-registra {
+  font-family: 'IM Fell English', Georgia, serif;
+  font-size: 1.1rem;
+  background: linear-gradient(180deg, #7a5432, #47301b);
+  border: 1px solid var(--oro);
+  color: var(--oro-chiaro);
+  padding: 0.35rem 1.6rem;
+}
+
+.btn-apri-registra:hover {
+  background: linear-gradient(180deg, #8f6540, #5a3d23);
+  border-color: var(--oro-chiaro);
+  color: #fff3d1;
+}
+
+.btn-apri-registra:disabled {
+  opacity: 0.55;
+  color: var(--oro-chiaro);
+  border-color: var(--oro);
+}
+
+/* la nota sotto il pulsante: testo chiaro sopra il fondo scuro della cornice */
+.voci-nota {
+  margin: 0.75rem 0 0;
+  font-style: italic;
+  color: rgba(247, 239, 217, 0.85);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+/* le schede: tante quante ne stanno in una riga, almeno 15rem l'una */
+.voci-elenco {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 1.5rem;
+}
+
+.voce-scheda {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 1.1rem 1.25rem 1rem;
+  color: var(--inchiostro);
+  background-color: var(--carta);
+  background-image: radial-gradient(ellipse at center, rgba(255, 250, 235, 0.6) 0%, rgba(255, 250, 235, 0) 60%, rgba(110, 75, 35, 0.3) 100%);
+  border-radius: 4px 8px 6px 10px / 8px 4px 10px 6px;   /* carta tagliata a mano */
+  box-shadow:
+    inset 0 0 24px rgba(110, 75, 35, 0.35),
+    0 8px 18px rgba(0, 0, 0, 0.45);
+}
+
+/* una scheda si e' storta e l'altra no: come fogli appoggiati sul tavolo */
+.voce-scheda:nth-child(odd) { transform: rotate(-0.5deg); }
+.voce-scheda:nth-child(even) { transform: rotate(0.4deg); }
+
+/* la voce appena registrata: un filo d'oro intorno */
+.voce-scheda-nuova {
+  box-shadow:
+    inset 0 0 24px rgba(110, 75, 35, 0.35),
+    0 0 0 2px var(--oro),
+    0 8px 18px rgba(0, 0, 0, 0.45);
+}
+
+.voce-scheda-nome {
+  font-family: 'IM Fell English', Georgia, serif;
+  font-size: 1.45rem;
+  line-height: 1.2;
+  overflow-wrap: anywhere;                     /* i nomi lunghi (40 caratteri) vanno a capo */
+}
+
+.voce-scheda-stella {
+  color: #c9a24a;
+  font-size: 1rem;
+  margin-right: 0.4rem;
+  vertical-align: middle;
+}
+
+.voce-scheda-tipo {
+  font-style: italic;
+  font-size: 0.95rem;
+  color: rgba(59, 42, 26, 0.75);
+}
+
+/* "predefinita": un timbrino rosso */
+.voce-scheda-predefinita {
+  font-style: normal;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #7a2f1f;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 0 0.3rem;
+  margin-left: 0.5rem;
+  vertical-align: middle;
+}
+
+.voce-scheda-azioni {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: auto;                            /* i pulsanti sempre in fondo alla scheda */
+  padding-top: 0.6rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voce-scheda:nth-child(odd),
+  .voce-scheda:nth-child(even) { transform: none; }
+} /* fine @media prefers-reduced-motion */

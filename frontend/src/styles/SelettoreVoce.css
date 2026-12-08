@@ -57,6 +57,18 @@
   color: #f0cf7a;
 }
 
+/* "🎙 la tua voce": non e' una voce, e' un invito: carta trasparente, bordo tratteggiato */
+.etichetta-voce-nuova {
+  font-style: italic;
+  background: transparent;
+  border-style: dashed;
+  box-shadow: none;
+}
+
+.etichetta-voce-nuova:hover {
+  background: rgba(246, 236, 210, 0.6);
+}
+
 /* il focus da TASTIERA si vede; quello dopo un clic no */
 .etichetta-voce:focus-visible {
   outline: 2px solid #c9a24a;

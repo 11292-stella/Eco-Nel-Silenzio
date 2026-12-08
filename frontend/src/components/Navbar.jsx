@@ -45,6 +45,11 @@ export default function Navbar() {
               </NavLink>
             </li>
             <li className="nav-item">
+              <NavLink to="/voci" className={classeLink} data-testid="nav-voci">
+                Le voci
+              </NavLink>
+            </li>
+            <li className="nav-item">
               <span className="nav-link disabled" aria-disabled="true" data-testid="nav-atmosfere">
                 Atmosfere <small className="badge-presto">presto</small>
               </span>

@@ -2,6 +2,7 @@ import { Route, Routes } from 'react-router'
 import Navbar from './components/Navbar'
 import Libreria from './components/Libreria'
 import Lettura from './pages/Lettura'
+import Voci from './pages/Voci'
 
 function App() {
   return (
@@ -14,6 +15,7 @@ function App() {
         <Routes>
           <Route path="/" element={<Libreria />} />
           <Route path="/libri/:id" element={<Lettura />} />
+          <Route path="/voci" element={<Voci />} />
         </Routes>
       </main>
     </>

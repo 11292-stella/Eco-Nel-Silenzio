@@ -52,6 +52,16 @@ export function leggiVoce() {
   }
 }
 
+// Una voce eliminata dalla pagina "Le voci": se era quella scelta, la scelta si dimentica
+// (il lettore torna alla voce predefinita invece di ricordarsi una voce che non c'e' piu')
+export function dimenticaVoce(nome) {
+  try {
+    if (localStorage.getItem(CHIAVE_VOCE) === nome) localStorage.removeItem(CHIAVE_VOCE);
+  } catch {
+    // storage non disponibile: niente da dimenticare
+  }
+}
+
 function salvaVoce(nome) {
   try {
     localStorage.setItem(CHIAVE_VOCE, nome);

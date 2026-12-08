@@ -14,7 +14,7 @@ import '../styles/ControlliLettura.css'
  *   [◀ Indietro]   (⏮)  (SIGILLO)  (⏭)  [1×]   [Avanti ▶]
  *        ━━━━━━━━━━━━━●──────────   Pagina 1 di 3
  *     ↶ torna alla libreria   ⟲ ricomincia   ⛶ schermo intero
- *          voce [Riccardo] [✦ Giuseppe] [✦ Stella]
+ *          voce [Riccardo] [✦ Giuseppe] [✦ Stella] [🎙 la tua voce]
  *        [Notte] [Pioggia] [Bosco] [Mare] [Città]
  *
  * @param voce              quello che restituisce useVoceNarrante (anche la voce scelta e cambiaVoce)
@@ -177,7 +177,12 @@ export default function ControlliLettura({
       </div>
 
       {/* --- Riga 4: chi legge (compare solo se c'e' piu' di una voce) --- */}
-      <SelettoreVoce voceScelta={voce.voceScelta} onCambia={voce.cambiaVoce} />
+      {/* aprendo il registratore il narratore si ferma: il microfono non deve sentirlo */}
+      <SelettoreVoce
+        voceScelta={voce.voceScelta}
+        onCambia={voce.cambiaVoce}
+        onApriRegistratore={() => { if (voce.inAscolto) voce.alterna() }}
+      />
 
       {/* --- Riga 5: l'atmosfera della pagina destra --- */}
       <SelettoreAtmosfera temaAttivo={tema} onCambia={onCambiaTema} />
