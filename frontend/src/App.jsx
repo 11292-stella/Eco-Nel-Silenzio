@@ -3,6 +3,7 @@ import Navbar from './components/Navbar'
 import Libreria from './components/Libreria'
 import Lettura from './pages/Lettura'
 import Voci from './pages/Voci'
+import Labirinto from './components/Labirinto'
 
 function App() {
   return (
@@ -16,6 +17,8 @@ function App() {
           <Route path="/" element={<Libreria />} />
           <Route path="/libri/:id" element={<Lettura />} />
           <Route path="/voci" element={<Voci />} />
+          {/* Pagina di prova (temporanea): il labirinto da solo */}
+          <Route path="/prova-labirinto" element={<Labirinto />} />
         </Routes>
       </main>
     </>
