@@ -21,6 +21,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -172,6 +173,30 @@ class VociControllerTest {
                 .andExpect(jsonPath("$.status").value(415));
 
         verifyNoInteractions(nuovaVoceService);
+    }
+
+    // --- DELETE /api/voce/voci/{nome} ---
+
+    @Test
+    @DisplayName("DELETE /api/voce/voci/maria-rossi → 204 senza corpo; il service riceve l'id")
+    void voceEliminata() throws Exception {
+        mockMvc.perform(delete("/api/voce/voci/maria-rossi"))
+                .andExpect(status().isNoContent())
+                .andExpect(content().string(""));
+
+        verify(nuovaVoceService).elimina("maria-rossi");
+    }
+
+    @Test
+    @DisplayName("DELETE della predefinita (NuovaVoceException 403) → 403 con il messaggio")
+    void eliminaPredefinita() throws Exception {
+        doThrow(new NuovaVoceException(HttpStatus.FORBIDDEN, "La voce 'giuseppe' non si può eliminare: è quella predefinita"))
+                .when(nuovaVoceService).elimina("giuseppe");
+
+        mockMvc.perform(delete("/api/voce/voci/giuseppe"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.message").value("La voce 'giuseppe' non si può eliminare: è quella predefinita"));
     }
 
     // --- errori di chi chiama riconosciuti da Spring: non devono diventare 500 ---

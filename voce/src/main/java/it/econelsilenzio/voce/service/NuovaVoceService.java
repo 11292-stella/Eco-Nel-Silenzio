@@ -25,6 +25,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /**
  * Una voce nuova registrata dal browser (POST /api/voce/voci).
@@ -36,6 +37,10 @@ import java.util.concurrent.TimeUnit;
  *
  * I file temporanei stanno in una cartella tutta loro, cancellata alla fine anche se qualcosa va storto.
  * Gli errori diventano NuovaVoceException con lo stato giusto (400/409/413/503) e un messaggio da mostrare.
+ *
+ * Eliminare una voce (DELETE /api/voce/voci/{nome}) → DELETE :5051/voci/{nome}: Chatterbox la toglie
+ * dalla RAM e cancella il suo campione. La voce predefinita non si elimina (403 da Chatterbox).
+ * Gli mp3 gia' generati con quella voce restano nella cache finche' la pulizia notturna non li toglie.
  */
 @Slf4j
 @Service
@@ -50,6 +55,9 @@ public class NuovaVoceService {
     // Chatterbox analizza la voce dalla fila della GPU: puo' aspettare una frase in lettura (fino a 60 s)
     // e poi l'analisi stessa. Meglio aspettare un po' che rispondere "non disponibile" a voce gia' salvata
     private static final Duration TIMEOUT_CHATTERBOX = Duration.ofSeconds(150);
+
+    // Gli stessi id ammessi di VociService e di server.py: l'id finisce nell'indirizzo di Chatterbox
+    private static final Pattern NOME_VOCE = Pattern.compile("[a-z0-9_-]{1,30}");
 
     // La frequenza di Chatterbox: il campione arriva gia' come lo vuole il modello
     private static final int FREQUENZA_CAMPIONE = 24000;
@@ -123,6 +131,49 @@ public class NuovaVoceService {
                     "Non è stato possibile preparare la registrazione, riprova più tardi", e);
         } finally {
             cancella(cartella);
+        }
+    }
+
+    /**
+     * Elimina una voce registrata.
+     *   400 id non ammesso | 403 la voce predefinita (o riccardo) | 404 non c'e' | 503 Chatterbox spento o in errore
+     */
+    public void elimina(String nome) {
+        if (!chatterbox.attivo()) {
+            throw new NuovaVoceException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Le voci registrate richiedono Chatterbox, che non è attivo");
+        }
+        // controllo PRIMA di costruire l'indirizzo: niente "../" o "/" verso Chatterbox
+        if (nome == null || !NOME_VOCE.matcher(nome).matches()) {
+            throw new NuovaVoceException(HttpStatus.BAD_REQUEST, "Nome di voce non valido");
+        }
+        if (nome.equals(SintesiService.RICCARDO)) {
+            // Riccardo e' Piper, non sta in Chatterbox: inutile chiederglielo
+            throw new NuovaVoceException(HttpStatus.FORBIDDEN, "La voce di Riccardo non si può eliminare");
+        }
+
+        try {
+            // http://127.0.0.1:5051/synthesize → http://127.0.0.1:5051/voci/maria-rossi
+            String url = URI.create(chatterbox.url()).resolve("/voci/" + nome).toString();
+            client.delete()
+                    .uri(url)
+                    .retrieve()
+                    .toBodilessEntity();
+            log.info("Voce eliminata: {}", nome);
+        } catch (RestClientResponseException e) {
+            int codice = e.getStatusCode().value();
+            String messaggio = messaggioDi(e);
+            if (codice == 400 || codice == 403 || codice == 404) {
+                String riserva = codice == 404 ? "Voce non trovata: " + nome : "Questa voce non si può eliminare";
+                throw new NuovaVoceException(HttpStatus.valueOf(codice), messaggio != null ? messaggio : riserva, e);
+            }
+            log.error("Chatterbox ha risposto {} su DELETE /voci/{}: {}", codice, nome, messaggio);
+            throw new NuovaVoceException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Chatterbox non è riuscito a eliminare la voce, riprova più tardi", e);
+        } catch (RestClientException | IllegalArgumentException e) {
+            log.warn("Chatterbox non risponde su DELETE /voci/{}: {}", nome, e.getMessage());
+            throw new NuovaVoceException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Chatterbox non è disponibile in questo momento, riprova più tardi", e);
         }
     }
 

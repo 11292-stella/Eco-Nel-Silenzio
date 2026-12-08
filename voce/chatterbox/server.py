@@ -25,6 +25,9 @@
 #   Una voce NUOVA, senza riavvio (un .wav di 5-60 secondi e il nome da mostrare):
 #   curl.exe -F "nome=Prova Voce" -F "campione=@campioni\stella.wav" http://127.0.0.1:5051/voci
 #     → 201 {"nome":"prova-voce","titolo":"Prova Voce"}; di nuovo → 409 (esiste gia')
+#   Eliminare una voce registrata (non la predefinita):
+#   curl.exe -i -X DELETE http://127.0.0.1:5051/voci/prova-voce
+#     → 204; di nuovo → 404; curl.exe -i -X DELETE http://127.0.0.1:5051/voci/giuseppe → 403
 #
 # Se va lento (Sampling sotto 20 it/s):
 #   - "memoria GPU" nel log vicina a 4 GB → la memoria trabocca nella RAM: meno voci, chiudere altri programmi
@@ -253,8 +256,11 @@ def sintetizza():
         return jsonify(errore="Manca il testo"), 400
 
     voce = dati.get("voce") or voce_iniziale
-    if voce not in voci:
-        # 404: voce sconosciuta (o non caricata all'avvio). Il servizio voce usera' Riccardo
+    # la voce si prende UNA volta qui: se nel frattempo qualcuno la elimina (DELETE /voci/<id>),
+    # questa frase la finisce lo stesso con la copia che ha in mano
+    conds = voci.get(voce)
+    if conds is None:
+        # 404: voce sconosciuta (o non caricata all'avvio, o eliminata). Il servizio voce usera' Riccardo
         return jsonify(errore=f"Voce non trovata: {voce}"), 404
 
     priorita = dati.get("priorita") or LETTORE      # senza indicazione: e' il lettore
@@ -273,7 +279,7 @@ def sintetizza():
 
     try:
         # la voce di questa frase: dalla RAM alla GPU (pochi millisecondi), solo per il tempo della frase
-        modello.conds = voci[voce].to(GPU)
+        modello.conds = conds.to(GPU)
         torch.manual_seed(SEME)
         inizio_frase = time.time()
         with torch.inference_mode():                 # niente memoria per l'addestramento: serve solo leggere
@@ -388,6 +394,38 @@ def nuova_voce():
 
     print(f"Voce nuova: '{nome}' ({titolo}), {durata:.1f} s — voci disponibili: {sorted(voci)}")
     return jsonify(nome=nome, titolo=titolo), 201
+
+
+
+@app.delete("/voci/<nome>")
+def elimina_voce(nome):
+    """
+    Elimina una voce: esce dalla RAM, campioni/<id>.wav e la sua riga di voci.json vengono cancellati.
+    204 eliminata | 400 id non ammesso | 403 voce che non si puo' eliminare | 404 non c'e'
+    | 500 il file non si cancella (la voce resta com'era).
+    Non si eliminano: riccardo (Piper), la voce di serie e la predefinita del server (giuseppe nel Dockerfile):
+    senza, le richieste senza voce non avrebbero piu' chi le legge.
+    """
+    if not NOME_VOCE.fullmatch(nome):
+        return jsonify(errore=f"Nome di voce non valido: {nome}"), 400
+    if nome in RISERVATI or nome == voce_iniziale:
+        return jsonify(errore=f"La voce '{nome}' non si può eliminare: è quella predefinita"), 403
+
+    with registrazione:                     # niente eliminazioni a meta' di una registrazione (e viceversa)
+        if nome not in voci:
+            return jsonify(errore=f"Voce non trovata: {nome}"), 404
+        # prima il file: se non si cancella (es. permessi), la voce resta intera e funzionante
+        try:
+            (CARTELLA_CAMPIONI / f"{nome}.wav").unlink(missing_ok=True)
+        except OSError as e:
+            print(f"ERRORE: non riesco a cancellare il campione di '{nome}': {e}")
+            return jsonify(errore=f"Il campione della voce non si cancella: {type(e).__name__}"), 500
+        del voci[nome]                      # la RAM si libera appena nessuna frase in corso la sta usando
+        if titoli.pop(nome, None) is not None:
+            salva_titoli()
+
+    print(f"Voce eliminata: '{nome}' — voci disponibili: {sorted(voci)}")
+    return "", 204
 
 
 if __name__ == "__main__":

@@ -50,6 +50,8 @@ class NuovaVoceServiceTest {
 
     // cosa gli e' arrivato
     private final AtomicInteger chiamate = new AtomicInteger();
+    private volatile String metodo;            // POST, DELETE
+    private volatile String percorso;          // /voci, /voci/maria-rossi
     private volatile String tipoRichiesta;
     private volatile byte[] corpoRichiesta;
 
@@ -58,15 +60,21 @@ class NuovaVoceServiceTest {
         chatterboxFinto = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         chatterboxFinto.createContext("/voci", scambio -> {
             chiamate.incrementAndGet();
+            metodo = scambio.getRequestMethod();
+            percorso = scambio.getRequestURI().getPath();
             tipoRichiesta = scambio.getRequestHeaders().getFirst("Content-Type");
             try (InputStream in = scambio.getRequestBody()) {
                 corpoRichiesta = in.readAllBytes();
             }
             byte[] corpo = risposta.getBytes(StandardCharsets.UTF_8);
             scambio.getResponseHeaders().add("Content-Type", tipoRisposta);
-            scambio.sendResponseHeaders(stato, corpo.length);
-            try (OutputStream out = scambio.getResponseBody()) {
-                out.write(corpo);
+            if (stato == 204) {
+                scambio.sendResponseHeaders(204, -1);           // 204: niente corpo
+            } else {
+                scambio.sendResponseHeaders(stato, corpo.length);
+                try (OutputStream out = scambio.getResponseBody()) {
+                    out.write(corpo);
+                }
             }
             scambio.close();
         });
@@ -240,6 +248,79 @@ class NuovaVoceServiceTest {
 
         assertErrore(() -> service(true, urlSintesi, "ffmpeg").aggiungi("Maria", wav("voce.wav")),
                 HttpStatus.SERVICE_UNAVAILABLE, "non è disponibile");
+    }
+
+    // --- eliminare una voce (DELETE) ---
+
+    @Test
+    @DisplayName("elimina → DELETE /voci/<id> a Chatterbox, 204 = tutto bene")
+    void voceEliminata() {
+        stato = 204;
+
+        service(true, urlSintesi, "ffmpeg").elimina("maria-rossi");
+
+        assertThat(chiamate.get()).isEqualTo(1);
+        assertThat(metodo).isEqualTo("DELETE");
+        assertThat(percorso).isEqualTo("/voci/maria-rossi");
+    }
+
+    @Test
+    @DisplayName("id non ammesso (maiuscole, ../, vuoto) → 400, e Chatterbox non viene chiamato")
+    void eliminaIdNonAmmesso() {
+        NuovaVoceService service = service(true, urlSintesi, "ffmpeg");
+
+        assertErrore(() -> service.elimina("Maria"), HttpStatus.BAD_REQUEST, "non valido");
+        assertErrore(() -> service.elimina("../campioni"), HttpStatus.BAD_REQUEST, "non valido");
+        assertErrore(() -> service.elimina(""), HttpStatus.BAD_REQUEST, "non valido");
+        assertErrore(() -> service.elimina(null), HttpStatus.BAD_REQUEST, "non valido");
+        assertThat(chiamate.get()).isZero();
+    }
+
+    @Test
+    @DisplayName("riccardo → 403 senza chiamare Chatterbox (e' Piper)")
+    void eliminaRiccardo() {
+        assertErrore(() -> service(true, urlSintesi, "ffmpeg").elimina("riccardo"), HttpStatus.FORBIDDEN, "Riccardo");
+        assertThat(chiamate.get()).isZero();
+    }
+
+    @Test
+    @DisplayName("Chatterbox 403 (la predefinita) → 403 con il suo messaggio")
+    void eliminaPredefinita() {
+        stato = 403;
+        risposta = """
+                {"errore":"La voce 'giuseppe' non si può eliminare: è quella predefinita"}""";
+
+        assertErrore(() -> service(true, urlSintesi, "ffmpeg").elimina("giuseppe"),
+                HttpStatus.FORBIDDEN, "La voce 'giuseppe' non si può eliminare");
+    }
+
+    @Test
+    @DisplayName("Chatterbox 404 → 404 con il suo messaggio")
+    void eliminaInesistente() {
+        stato = 404;
+        risposta = """
+                {"errore":"Voce non trovata: nessuna"}""";
+
+        assertErrore(() -> service(true, urlSintesi, "ffmpeg").elimina("nessuna"),
+                HttpStatus.NOT_FOUND, "Voce non trovata: nessuna");
+    }
+
+    @Test
+    @DisplayName("Chatterbox 500, spento o disattivato → 503")
+    void eliminaChatterboxNonDisponibile() {
+        stato = 500;
+        risposta = """
+                {"errore":"Il campione della voce non si cancella: PermissionError"}""";
+        assertErrore(() -> service(true, urlSintesi, "ffmpeg").elimina("maria-rossi"),
+                HttpStatus.SERVICE_UNAVAILABLE, "riprova più tardi");
+
+        assertErrore(() -> service(false, urlSintesi, "ffmpeg").elimina("maria-rossi"),
+                HttpStatus.SERVICE_UNAVAILABLE, "non è attivo");
+
+        chatterboxFinto.stop(0);
+        assertErrore(() -> service(true, urlSintesi, "ffmpeg").elimina("maria-rossi"),
+                HttpStatus.SERVICE_UNAVAILABLE, "non è disponibile");
+        assertThat(chiamate.get()).isEqualTo(1);        // solo la prima: le altre non arrivano
     }
 
     // --- aiuti ---
