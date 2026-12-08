@@ -29,7 +29,8 @@
 #   curl.exe -i -X DELETE http://127.0.0.1:5051/voci/prova-voce
 #     → 204; di nuovo → 404; curl.exe -i -X DELETE http://127.0.0.1:5051/voci/giuseppe → 403
 #
-# Se va lento (Sampling sotto 20 it/s):
+# Se va lento (Sampling sotto 20 it/s, o "rapporto" nel log sopra 2):
+#   - prima di tutto RIAVVIARE il PC (non sospendere): l'08/12 la stessa prova e' passata da 1.92 a 1.40
 #   - "memoria GPU" nel log vicina a 4 GB → la memoria trabocca nella RAM: meno voci, chiudere altri programmi
 #   - nvidia-smi durante la generazione dice P8 → riavviare il PC (non sospendere)
 # I campioni sono voci di persone: NON vanno su GitHub (cartella campioni/ nel .gitignore).
@@ -43,6 +44,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+from functools import partial
 import wave
 from pathlib import Path
 
@@ -58,6 +60,10 @@ PORTA = 5051                 # Piper e' sulla 5050: possono restare accesi tutti
 #   dentro Docker → 0.0.0.0 (lo imposta il Dockerfile), altrimenti da fuori dal container non si raggiunge
 HOST = os.environ.get("ECO_HOST", "127.0.0.1")
 SEME = 42                    # seme fisso: la voce resta piu' uguale da una frase all'altra
+# I passi di S3Gen (token → audio). Chatterbox ne usa 10; misurato l'08/12 sulla RTX 2050:
+#   10 passi → rapporto 1.40, 7 → 1.21, 5 → 1.13 (S3Gen da 6.9 s a 3.6 s su 3 frasi), senza differenze all'ascolto.
+# Si cambia senza toccare il codice: docker run ... -e ECO_PASSI_S3GEN=7 ...
+PASSI_S3GEN = int(os.environ.get("ECO_PASSI_S3GEN", "5"))
 LINGUA = "it"
 PREDEFINITA = "predefinita"  # la voce che Chatterbox ha di suo
 
@@ -147,6 +153,10 @@ print("Carico il modello (la prima volta ci vuole un po')...")
 inizio = time.time()
 modello = ChatterboxMultilingualTTS.from_pretrained(device="cuda")
 print(f"Modello caricato in {time.time() - inizio:.1f} s — memoria GPU: {memoria_gpu()}")
+
+# generate() non passa i passi a S3Gen: li fissiamo qui una volta per tutte (parametro ufficiale di s3gen.inference)
+modello.s3gen.inference = partial(modello.s3gen.inference, n_cfm_timesteps=PASSI_S3GEN)
+print(f"S3Gen: {PASSI_S3GEN} passi (Chatterbox di serie: 10)")
 
 # nome della voce → il campione gia' analizzato (le "conditionals" di Chatterbox)
 voci = {}

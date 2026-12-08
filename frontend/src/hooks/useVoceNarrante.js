@@ -5,9 +5,11 @@ import { urlVoce } from "../api/voce";
 const VOCE_BROWSER =
   typeof window !== "undefined" && "speechSynthesis" in window;
 
-// Quanti secondi di lavoro servono per un secondo di audio con le voci clonate
-// (dai log di Chatterbox sulla GPU da 4 GB: tra 1.5 e 2.4). Serve a decidere quando si puo' partire.
-const RAPPORTO_GENERAZIONE = 2;
+// Quanti secondi di lavoro servono per un secondo di audio con le voci clonate.
+// Serve a decidere quando si puo' partire: con 1.5 si parte al 60% del foglio.
+// Misurato l'08/12 sulla RTX 2050 con S3Gen a 5 passi: ~1.13 sulle frasi lunghe, 2-3 su quelle cortissime
+// (e ~2 prima, con 10 passi): 1.5 lascia margine. Se compaiono pause a meta' foglio, alzarlo.
+const RAPPORTO_GENERAZIONE = 1.5;
 
 // La chiave di una frase gia' generata (nella cache del servizio voce): stessa voce + stesso testo
 function chiaveFrase(voce, testo) {
