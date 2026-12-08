@@ -5,6 +5,15 @@ import { urlVoce } from "../api/voce";
 const VOCE_BROWSER =
   typeof window !== "undefined" && "speechSynthesis" in window;
 
+// Quanti secondi di lavoro servono per un secondo di audio con le voci clonate
+// (dai log di Chatterbox sulla GPU da 4 GB: tra 1.5 e 2.4). Serve a decidere quando si puo' partire.
+const RAPPORTO_GENERAZIONE = 2;
+
+// La chiave di una frase gia' generata (nella cache del servizio voce): stessa voce + stesso testo
+function chiaveFrase(voce, testo) {
+  return `${voce ?? ""}|${testo}`;
+}
+
 // Le velocita' disponibili (1 = normale)
 export const VELOCITA = [0.8, 1, 1.15, 1.3];
 const CHIAVE_VELOCITA = "eco-velocita";
@@ -79,6 +88,12 @@ function salvaVoce(nome) {
  * @param pronto        false mentre la pagina si sta caricando (la voce aspetta)
  * @param ceSuccessivo  true se dopo questo foglio c'e' altro da leggere
  * @param onFineFoglio  chiamata quando il foglio e' finito (per girare pagina)
+ * @param frasiDopo     le frasi del foglio successivo (stessa pagina), da preparare mentre si legge
+ *
+ * Come un video in streaming: prima di leggere un foglio, la voce chiede al servizio le sue frasi
+ * una alla volta (vengono generate e restano nella cache) e parte quando la parte pronta basta
+ * a non doversi fermare: mentre legge quella, il servizio finisce il resto. Poi prepara il foglio dopo.
+ * Con le frasi gia' in cache (pagina gia' ascoltata, o Riccardo che e' velocissimo) si parte subito.
  *
  * @returns inAscolto          la voce sta leggendo?
  *          fraseLetta         il numero della frase da evidenziare (o null)
@@ -90,8 +105,10 @@ function salvaVoce(nome) {
  *          frasePrecedente()  frase prima (sulla prima la ricomincia)
  *          voceScelta         la voce scelta ("riccardo", "giuseppe"...) o null (decide il servizio)
  *          cambiaVoce(nome)   sceglie un'altra voce: la frase in corso riparte da capo con la voce nuova
+ *          inPreparazione     true mentre si aspetta che il foglio sia pronto (per l'animazione d'attesa)
+ *          preparazione       quanto manca: un numero tra 0 e 1
  */
-export function useVoceNarrante({ frasi, pronto, ceSuccessivo, onFineFoglio }) {
+export function useVoceNarrante({ frasi, pronto, ceSuccessivo, onFineFoglio, frasiDopo }) {
   const [inAscolto, setInAscolto] = useState(false);
   const [fraseLetta, setFraseLetta] = useState(null);
   const [velocita, setVelocita] = useState(leggiVelocita);
@@ -107,15 +124,82 @@ export function useVoceNarrante({ frasi, pronto, ceSuccessivo, onFineFoglio }) {
   const velocitaRef = useRef(velocita);
   const audioRef = useRef(null); // l'mp3 che sta suonando, per cambiargli la velocita' al volo
 
+  // --- L'attesa prima di leggere un foglio (il "buffer") ---
+  const pronte = useRef(new Set()); // le frasi gia' generate: chiaveFrase(voce, testo)
+  // Il foglio (e la voce) per cui l'attesa e' finita: finche' non e' quello attuale, la voce aspetta
+  const [partitoPer, setPartitoPer] = useState(null);
+  // Quanto e' pronto del foglio attuale: { frasi, voce, valore tra 0 e 1 }
+  const [avanzamentoPreparazione, setAvanzamentoPreparazione] = useState(null);
+  const partito = partitoPer?.frasi === frasi && partitoPer?.voce === voceScelta;
+
   // L'effetto della voce deve poter girare pagina da solo: gli passiamo sempre l'ultima versione della funzione
   const onFineFoglioRef = useRef(onFineFoglio);
   useEffect(() => {
     onFineFoglioRef.current = onFineFoglio;
   });
 
-  // --- La voce legge il foglio, una frase alla volta ---
+  // --- Prepara le frasi del foglio (e poi di quello dopo), una alla volta, mentre si ascolta ---
   useEffect(() => {
-    if (!inAscolto || !pronto) return;
+    if (!inAscolto || !pronto || !frasi?.length) return;
+
+    let annullato = false;
+    const interrompi = new AbortController();
+    const voce = voceScelta;
+    const daPreparare = [...frasi, ...(frasiDopo ?? [])];
+
+    // Si puo' partire? La parte pronta DALL'INIZIO (in fila, senza buchi) deve durare abbastanza
+    // da dare al servizio il tempo di generare il resto: pronta >= resto * rapporto.
+    // Piu' veloce si ascolta (1.3x), prima finisce la parte pronta: serve piu' margine
+    function controlla() {
+      if (annullato) return;
+      const restanti = frasi.slice(daFrase.current);
+      const totale = restanti.reduce((somma, f) => somma + f.testo.length, 0);
+      let inFila = 0;
+      for (const f of restanti) {
+        if (!pronte.current.has(chiaveFrase(voce, f.testo))) break;
+        inFila += f.testo.length;
+      }
+      const rapporto = RAPPORTO_GENERAZIONE * velocitaRef.current;
+      const soglia = (totale * rapporto) / (1 + rapporto); // con rapporto 2: i due terzi del foglio
+      const valore = soglia > 0 ? Math.min(inFila / soglia, 1) : 1;
+
+      setAvanzamentoPreparazione({ frasi, voce, valore });
+      if (valore >= 1 && inFila > 0) setPartitoPer({ frasi, voce });
+      else if (totale === 0) setPartitoPer({ frasi, voce });
+    }
+
+    async function prepara() {
+      controlla(); // magari e' gia' tutto pronto (foglio gia' ascoltato)
+      for (const frase of daPreparare) {
+        if (annullato) return;
+        const chiave = chiaveFrase(voce, frase.testo);
+        if (pronte.current.has(chiave)) continue;
+        try {
+          // la stessa richiesta della lettura: il servizio genera l'mp3 e lo mette in cache.
+          // Risponde quando l'audio e' pronto: il corpo non serve, lo scaricera' la lettura
+          const risposta = await fetch(urlVoce(frase.testo, voce), { signal: interrompi.signal });
+          risposta.body?.cancel();
+        } catch {
+          if (annullato) return;
+          // servizio spento o errore: non deve bloccare l'attesa (al momento di leggere c'e' la riserva)
+        }
+        pronte.current.add(chiave);
+        controlla();
+      }
+    }
+
+    prepara();
+
+    // Pausa, foglio o voce cambiati, uscita dalla pagina: si smette di preparare
+    return () => {
+      annullato = true;
+      interrompi.abort();
+    };
+  }, [inAscolto, pronto, frasi, frasiDopo, voceScelta]);
+
+  // --- La voce legge il foglio, una frase alla volta (quando l'attesa e' finita) ---
+  useEffect(() => {
+    if (!inAscolto || !pronto || !partito) return;
 
     let annullato = false;
     let audioCorrente = null; // l'mp3 che sta suonando
@@ -220,7 +304,7 @@ export function useVoceNarrante({ frasi, pronto, ceSuccessivo, onFineFoglio }) {
       audioRef.current = null;
       if (VOCE_BROWSER) window.speechSynthesis.cancel();
     };
-  }, [inAscolto, pronto, frasi, ceSuccessivo, giro, voceScelta]);
+  }, [inAscolto, pronto, partito, frasi, ceSuccessivo, giro, voceScelta]);
 
   // Clic sul sigillo: ascolta / pausa. In pausa la frase resta evidenziata e si riparte da li'
   function alterna() {
@@ -292,5 +376,10 @@ export function useVoceNarrante({ frasi, pronto, ceSuccessivo, onFineFoglio }) {
     frasePrecedente,
     voceScelta,
     cambiaVoce,
+    inPreparazione: inAscolto && pronto && !partito,
+    preparazione:
+      avanzamentoPreparazione?.frasi === frasi && avanzamentoPreparazione?.voce === voceScelta
+        ? avanzamentoPreparazione.valore
+        : 0,
   };
 }

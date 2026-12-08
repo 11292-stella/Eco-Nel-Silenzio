@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 import { paginaLibro } from '../api/libri'
 import AtmosferaPagina from '../components/AtmosferaPagina'
+import AttesaNarratore from '../components/AttesaNarratore'
 import ControlliLettura from '../components/ControlliLettura'
 import LuciCandele from '../components/LuciCandele'
 import { useAtmosfera } from '../hooks/useAtmosfera'
@@ -119,6 +120,7 @@ export default function Lettura() {
     pronto: !caricamento && pagina !== null,
     ceSuccessivo,
     onFineFoglio: avanti,
+    frasiDopo: fogli[indice + 1],      // il foglio dopo (stessa pagina) si prepara mentre si legge
   })
 
   // Cambiando voce a meta' pagina, le pagine dopo sarebbero gia' in preparazione con la voce di PRIMA
@@ -189,11 +191,14 @@ export default function Lettura() {
             La key cambia a ogni foglio: il testo nuovo "compare" mentre il foglio che gira atterra */}
         <article
           key={`${numero}-${indice}`}
-          className="libro-pagina libro-pagina-sx testo-compare"
+          className={`libro-pagina libro-pagina-sx testo-compare ${voce.inPreparazione ? 'pagina-in-attesa' : ''}`}
           lang="it"
-          aria-busy={caricamento}
+          aria-busy={caricamento || voce.inPreparazione}
           data-testid="lettura-pagina"
         >
+          {/* Mentre il narratore prepara il foglio: un'attesa sopra il testo, come un video che carica */}
+          {voce.inPreparazione && <AttesaNarratore valore={voce.preparazione} />}
+
           {!pagina ? (
             !errore && <p className="fst-italic">Sto aprendo il libro...</p>
           ) : (

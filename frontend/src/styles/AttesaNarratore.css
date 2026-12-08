@@ -1,0 +1,132 @@
+/* L'attesa del narratore: candela, piuma e riga d'inchiostro direttamente sulla carta del libro.
+   Niente sfondo: il testo sotto lo nasconde Lettura.jsx (classe "pagina-in-attesa") */
+
+.attesa-narratore {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6em;
+  text-align: center;
+  /* compare dopo mezzo secondo: se il foglio e' gia' pronto (in cache) non si vede neanche */
+  opacity: 0;
+  animation: attesa-compare 0.6s ease 0.5s forwards;
+}
+
+@keyframes attesa-compare {
+  to { opacity: 1; }
+}
+
+/* --- la scena: una candela e una piuma che scrive --- */
+.attesa-scena {
+  display: flex;
+  align-items: flex-end;
+  gap: 1.2em;
+  height: 4.5em;
+}
+
+.attesa-candela {
+  position: relative;
+  width: 0.9em;
+  height: 2.6em;
+  border-radius: 0.15em 0.15em 0.1em 0.1em;
+  background: linear-gradient(90deg, #e9dcc0, #fff8e6 45%, #d8c7a3);
+  box-shadow: 0 0.3em 0.6em rgba(0, 0, 0, 0.25);
+}
+
+.attesa-fiamma {
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  width: 0.55em;
+  height: 1.1em;
+  margin-left: -0.275em;
+  margin-bottom: 0.1em;
+  border-radius: 50% 50% 50% 50% / 60% 60% 40% 40%;
+  background: radial-gradient(ellipse at 50% 70%, #fff6c8 0%, #ffcf5a 40%, #e07b1e 75%, rgba(224, 123, 30, 0) 100%);
+  transform-origin: 50% 100%;
+  animation: attesa-fiamma 1.6s ease-in-out infinite;
+  filter: drop-shadow(0 0 0.4em rgba(255, 190, 80, 0.8));
+}
+
+@keyframes attesa-fiamma {
+  0%, 100% { transform: scale(1, 1) rotate(-2deg); }
+  30% { transform: scale(0.9, 1.08) rotate(3deg); }
+  60% { transform: scale(1.05, 0.95) rotate(-3deg); }
+}
+
+.attesa-piuma {
+  font-size: 2.4em;
+  line-height: 1;
+  color: var(--inchiostro);
+  transform-origin: 10% 90%;
+  animation: attesa-scrive 1.4s ease-in-out infinite;
+}
+
+/* la piuma va avanti e indietro, come se scrivesse una riga */
+@keyframes attesa-scrive {
+  0%, 100% { transform: translateX(0) rotate(0deg); }
+  25% { transform: translateX(0.25em) rotate(-6deg); }
+  50% { transform: translateX(0.5em) rotate(2deg); }
+  75% { transform: translateX(0.2em) rotate(-4deg); }
+}
+
+.attesa-testo {
+  margin: 0;
+  font-family: 'IM Fell English', Georgia, serif;
+  font-style: italic;
+  font-size: 1.25em;
+}
+
+/* la riga d'inchiostro che si allunga con la preparazione */
+.attesa-inchiostro {
+  width: 60%;
+  height: 0.28em;
+  border-radius: 1em;
+  background: rgba(107, 68, 35, 0.18);
+  overflow: hidden;
+}
+
+.attesa-inchiostro-riga {
+  display: block;
+  height: 100%;
+  border-radius: 1em;
+  background: linear-gradient(90deg, #3b2a1a, #6b4423);
+  transition: width 0.6s ease;
+}
+
+.attesa-nota {
+  margin: 0;
+  font-size: 0.8em;
+  font-style: italic;
+  color: rgba(59, 42, 26, 0.65);
+}
+
+/* il testo del foglio resta al suo posto (la pagina non cambia altezza) ma sfuma via
+   insieme all'arrivo dell'attesa: stesso mezzo secondo di ritardo, cosi' un foglio gia' pronto non lampeggia */
+.pagina-in-attesa > p {
+  animation: attesa-nascondi 0.6s ease 0.5s forwards;
+}
+
+@keyframes attesa-nascondi {
+  to { opacity: 0; }
+}
+
+/* sul telefono la pagina non e' posizionata sopra il libro: serve un riferimento per l'attesa */
+@media (max-width: 768px) {
+  .libro-scena .libro-pagina-sx {
+    position: relative;
+    min-height: 14rem;
+  }
+} /* fine @media del telefono */
+
+@media (prefers-reduced-motion: reduce) {
+  .attesa-narratore { animation: none; opacity: 1; }
+  .pagina-in-attesa > p { animation: none; opacity: 0; }
+  .attesa-fiamma,
+  .attesa-piuma { animation: none; }
+  .attesa-inchiostro-riga { transition: none; }
+} /* fine @media prefers-reduced-motion */
